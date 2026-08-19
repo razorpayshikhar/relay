@@ -162,4 +162,44 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       : await ctx.db.execute(sql`select * from standups order by date desc`)
     return { standups: rows.rows }
   })
+
+  // --- UI additions for the /demo panel + Inbox (not in the original plan's
+  // registry — see BUILDLOG "Phase 2 UI" deviations) ---
+
+  /** Raw event log tail, for the /demo panel's live "what Relay did" feed —
+   * polled every 2s since the WS bridge only fans out same-process commits. */
+  app.get('/api/events', async (req) => {
+    const q = req.query as { since?: string }
+    const since = q.since ? Number(q.since) : 0
+    const rows = await ctx.db.execute(sql`
+      select seq, source, type, actor_type, actor_id, payload, via, created_at
+      from events where seq > ${since} order by seq asc limit 300
+    `)
+    return { events: rows.rows }
+  })
+
+  /** Review-unit decision-card actions (F5). The generic /api/attention/:id/resolve
+   * only flips the attention item's status — it doesn't emit the `ui.review_unit.*`
+   * event the inbox pipeline listens on to actually submit the GitHub review. No
+   * such route existed pre-UI (see BUILDLOG); added so the Inbox's Approve button
+   * drives the real side-effect instead of just clearing the card. */
+  app.post('/api/review-units/:id/approve', async (req) => {
+    const { id } = req.params as { id: string }
+    const body = req.body as { attentionItemId?: string }
+    await appendEvent(ctx.db, {
+      source: 'ui', type: 'ui.review_unit.approved', actorType: 'human', actorId: currentUser(req),
+      payload: { reviewUnitId: id, attentionItemId: body.attentionItemId ?? id },
+    })
+    return { ok: true }
+  })
+
+  app.post('/api/review-units/:id/request-changes', async (req) => {
+    const { id } = req.params as { id: string }
+    const body = req.body as { attentionItemId?: string }
+    await appendEvent(ctx.db, {
+      source: 'ui', type: 'ui.review_unit.changes_requested', actorType: 'human', actorId: currentUser(req),
+      payload: { reviewUnitId: id, attentionItemId: body.attentionItemId ?? id },
+    })
+    return { ok: true }
+  })
 }

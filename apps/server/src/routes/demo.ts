@@ -43,6 +43,22 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: PipelineCtx) {
     return reply.code(res.statusCode).send(JSON.parse(res.body))
   })
 
+  /**
+   * Seeds a Slack message directly into sim_state via the adapter (bypassing
+   * appendEvent), the same way the backend demo-flow test seeds Act 1's bug
+   * thread (`adapters.slack.postMessage(...)` before the reaction webhook).
+   * There is no webhook path that does this — `slack.message` webhook events
+   * are recorded but no reducer/pipeline writes them into sim_state, so
+   * without this the demo panel's "post a message" button would have nothing
+   * for a subsequent 🎫 reaction to fetchThread() against. Added for the UI;
+   * flagged in BUILDLOG.
+   */
+  app.post('/api/demo/slack/message', async (req) => {
+    const body = req.body as { channel: string; text: string; threadTs?: string; userId?: string }
+    const res = await ctx.adapters.slack.postMessage({ channel: body.channel, text: body.text, threadTs: body.threadTs })
+    return { ts: res.ts }
+  })
+
   app.post('/api/demo/reset', async () => {
     await ctx.db.execute(sql`truncate table
       events, work_items, work_item_labels, links, prs, review_units, drafts,
