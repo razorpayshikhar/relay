@@ -131,6 +131,15 @@ registerReducer('ui.item.blocked_changed', async (tx, event): Promise<Touched[]>
   return [{ kind: 'work_item', id: p.workItemId }]
 })
 
+registerReducer('ui.item.project_changed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; projectId: string | null }
+  await tx.execute(sql`update work_items set project_id = ${p.projectId}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'project_changed', { projectId: p.projectId })
+  const touched: Touched[] = [{ kind: 'work_item', id: p.workItemId }]
+  if (p.projectId) touched.push({ kind: 'project', id: p.projectId })
+  return touched
+})
+
 registerReducer('ui.standup.posted', async (tx, event): Promise<Touched[]> => {
   const p = event.payload as { standupId: string }
   await tx.execute(sql`update standups set posted_to_slack = true where id = ${p.standupId}`)

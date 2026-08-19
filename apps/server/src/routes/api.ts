@@ -134,7 +134,7 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       beforeSortOrder: number | null; afterSortOrder: number | null
       assigneeUserId: string | null; delegateAgentId: string | null
       priority: number; labelIds: string[]; title: string; description: string
-      blocked: boolean; projectId: string | null
+      blocked: boolean; projectId: string | null | undefined
     }>
     const current = await ctx.db.execute(sql`select * from work_items where id = ${id}`)
     if (!current.rows[0]) return reply.code(404).send({ error: 'not found' })
@@ -207,6 +207,13 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
         payload: { workItemId: id, blocked: body.blocked },
       })
       emitted.push('blocked_changed')
+    }
+    if (body.projectId !== undefined && body.projectId !== row.project_id) {
+      await appendEvent(ctx.db, {
+        source: 'ui', type: 'ui.item.project_changed', actorType: 'human', actorId: actor,
+        payload: { workItemId: id, projectId: body.projectId },
+      })
+      emitted.push('project_changed')
     }
     return { ok: true, emitted }
   })

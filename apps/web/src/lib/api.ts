@@ -2,14 +2,27 @@
  * dev — see vite.config.ts). No client-side data layer beyond fetch+state:
  * this is a hackathon demo UI, not a production app. */
 
+import { getStorageItem, setStorageItem } from './safeStorage'
+
 const DEMO_KEY_STORAGE = 'relay:demoKey'
+const USER_STORAGE = 'relay:user'
 
 export function getDemoKey(): string {
-  return localStorage.getItem(DEMO_KEY_STORAGE) || 'dev-demo-key'
+  return getStorageItem(DEMO_KEY_STORAGE) || 'dev-demo-key'
 }
 
 export function setDemoKey(key: string): void {
-  localStorage.setItem(DEMO_KEY_STORAGE, key)
+  setStorageItem(DEMO_KEY_STORAGE, key)
+}
+
+/** Every mutating request carries `x-relay-user` from the seeded user
+ * switcher (lib/store.tsx) so the API's `currentUser()` (apps/server/src/
+ * routes/api.ts) attributes writes and scopes /api/inbox to whoever is
+ * "logged in" — without this the Inbox would always show shikhar's queue
+ * regardless of who the switcher says is active. */
+function userHeaders(): Record<string, string> {
+  const user = getStorageItem(USER_STORAGE)
+  return user ? { 'x-relay-user': user } : {}
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -20,13 +33,13 @@ async function handle<T>(res: Response): Promise<T> {
 }
 
 export function apiGet<T = any>(path: string): Promise<T> {
-  return fetch(path).then((r) => handle<T>(r))
+  return fetch(path, { headers: userHeaders() }).then((r) => handle<T>(r))
 }
 
 export function apiPost<T = any>(path: string, body?: unknown): Promise<T> {
   return fetch(path, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...userHeaders() },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   }).then((r) => handle<T>(r))
 }
@@ -34,7 +47,7 @@ export function apiPost<T = any>(path: string, body?: unknown): Promise<T> {
 export function apiPatch<T = any>(path: string, body?: unknown): Promise<T> {
   return fetch(path, {
     method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...userHeaders() },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   }).then((r) => handle<T>(r))
 }

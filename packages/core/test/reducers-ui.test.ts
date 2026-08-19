@@ -140,6 +140,18 @@ describe('ui.item.* property-edit reducers (phase-2 polish)', () => {
     expect(acts.rows.map((r: any) => r.kind)).toEqual(['created'])
   })
 
+  it('project_changed sets and clears project_id', async () => {
+    const { itemId } = await makeItem()
+    const projectId = newId()
+    await db.execute(sql`insert into projects (id, name) values (${projectId}, 'Test Project')`)
+    await appendEvent(db, { source: 'ui', type: 'ui.item.project_changed', actorType: 'human', actorId: 'shikhar', payload: { workItemId: itemId, projectId } })
+    const item = await db.execute(sql`select project_id from work_items where id = ${itemId}`)
+    expect(item.rows[0].project_id).toBe(projectId)
+    await appendEvent(db, { source: 'ui', type: 'ui.item.project_changed', actorType: 'human', actorId: 'shikhar', payload: { workItemId: itemId, projectId: null } })
+    const cleared = await db.execute(sql`select project_id from work_items where id = ${itemId}`)
+    expect(cleared.rows[0].project_id).toBeNull()
+  })
+
   it('retitled, description_changed, blocked_changed all persist + rebuild byte-identical', async () => {
     const { itemId } = await makeItem()
     await appendEvent(db, { source: 'ui', type: 'ui.item.retitled', actorType: 'human', actorId: 'shikhar', payload: { workItemId: itemId, title: 'New title' } })
