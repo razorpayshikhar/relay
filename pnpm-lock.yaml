@@ -104,6 +104,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@relay/core':
+        specifier: workspace:*
+        version: link:../core
       '@relay/shared':
         specifier: workspace:*
         version: link:../shared
