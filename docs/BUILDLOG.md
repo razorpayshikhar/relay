@@ -102,10 +102,12 @@ sim adapter), not a Playwright browser E2E, because no browser UI exists to driv
 F9 trust ledger reducer (`seed.capability.recorded`) and `trustScore()` pure function exist (built in Phase 1
 alongside the other pure functions, ahead of schedule) and are exercised by the seed script. No Agents UI page.
 
-## Phase 11 — NOT ATTEMPTED
+## Phase 11 — PARTIAL (Tauri desktop wrap done, real adapters + visual-regression goldens not attempted)
 
-Real adapters, Tauri desktop, visual-regression goldens. Explicitly out of scope for the sim-first demo per
-the plan and the task instructions.
+Real adapters and visual-regression goldens remain out of scope for the sim-first demo per the plan and the
+task instructions. The Tauri desktop wrap (task 11.3, scoped down — see "Desktop (Tauri)" section below) was
+built in a later session, ahead of that cut order, specifically so the demo can run as a native macOS app
+instead of a browser tab.
 
 ### Deviations
 
@@ -218,3 +220,122 @@ hash router (`apps/web/src/lib/router.tsx`) and plain `fetch`/`useState`/`useEff
 
 **Not attempted:** board view, cmd+k command palette, agent trust ledger UI, pixel-perfect Linear fidelity,
 full keymap — all explicitly out of scope per the task's cut order.
+
+## Desktop (Tauri) — DONE (this session, 2026-08-19, in an isolated worktree)
+
+Built `apps/desktop`, a Tauri 2 native macOS shell wrapping the existing `apps/web` frontend, so the demo can
+run as a real windowed app instead of a browser tab. Scoped down from plan task 11.3 per this task's explicit
+instructions: no `titleBarStyle: Overlay`/traffic-light inset, no first-run API-base config screen, no
+Windows/Linux packaging, no code signing, no auto-update, no embedding the Postgres+Fastify backend in the
+binary — the desktop app is a plain native window pointed at the same REST/WS API `apps/web` already talks to
+(`http://localhost:4000`), which still runs as a separate dev process.
+
+**Environment setup required first:** Rust/Cargo were not preinstalled on this machine. Installed via
+`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable`, then
+`rustup default stable` (rustc/cargo 1.97.1). Xcode Command Line Tools were already present
+(`xcode-select -p` → `/Library/Developer/CommandLineTools`, `clang` 21) — no full Xcode.app needed for a
+CLI/Tauri build. Note: this shell's per-command environment doesn't source `~/.zshenv`'s
+`. "$HOME/.cargo/env"` automatically in every invocation in this environment; prefix commands with
+`export PATH="$HOME/.cargo/bin:$PATH"` (or call `$HOME/.cargo/bin/{rustc,cargo}` directly) if `cargo`/`rustc`
+appear as "command not found" — a normal interactive terminal won't have this issue.
+
+**What was built:**
+
+- `apps/desktop/package.json` (`@relay/desktop`) — `dev` → `tauri dev`, `build` → `pnpm --filter @relay/web
+  build && tauri build`. Picked up automatically by the existing `apps/*` wildcard in
+  `pnpm-workspace.yaml` — no workspace file change needed.
+- `apps/desktop/src-tauri/` — manually hand-scaffolded (faster/more reliable non-interactively than
+  `pnpm create tauri-app`'s prompts): `Cargo.toml` (`tauri` + `tauri-build` v2, plain `serde`/`serde_json`),
+  `build.rs` (`tauri_build::build()`), `src/main.rs` (bare `tauri::Builder::default().run(...)`, no custom
+  IPC commands — the web app talks to `:4000` exactly as it does in a browser), `tauri.conf.json`:
+  - `identifier`: `com.relay.dev`, `productName`/window `title`: `"Relay"`
+  - window: 1440×900, min 1024×640
+  - `build.devUrl`: `http://localhost:5173` (dev mode loads the live Vite server)
+  - `build.frontendDist`: `../../web/dist` (build mode loads `apps/web`'s built output)
+  - `build.beforeBuildCommand`: `pnpm --filter @relay/web build` (so `tauri build` always rebuilds the web
+    bundle first — the task's requirement that build mode not rely on a stale `dist/`)
+  - `bundle.targets`: `["app"]` only — see DMG deviation below
+- Placeholder icon: no ImageMagick/PIL available, so a ~90-line dependency-free Python script
+  (constructs a raw PNG via `struct`+`zlib`, not committed — was a scratchpad one-off) drew a solid-dark-bg
+  flat "R" mark at 1024×1024, verified valid via `sips`. Ran `tauri icon <that.png> --output src-tauri/icons`
+  to derive the full macOS icon set (`icon.icns`, `32x32.png`, `128x128.png`, `128x128@2x.png`, plus
+  `icon.ico`/`icon.png` kept for convention); pruned the iOS/Android/Windows-Store icon variants `tauri icon`
+  also generates by default since only macOS is targeted.
+- Root `package.json`: added `"desktop:dev"` / `"desktop:build"` aliases (matching the existing
+  `seed`/`rebuild`/`replay`/`reset` convention of thin `pnpm --filter @relay/desktop <script>` wrappers).
+  **Also changed the existing root `"dev"` script** from `pnpm -r --parallel --filter './apps/*' dev` to add
+  `--filter '!./apps/desktop'` — without this, adding a `dev` script to a new `apps/*` package means the
+  *existing* `pnpm dev` (server+web) would silently also try to compile and launch the Tauri shell in
+  parallel, breaking that command for anyone without Rust installed. Verified the exclusion resolves to just
+  `@relay/server`+`@relay/web` via `pnpm -r --filter './apps/*' --filter '!./apps/desktop' list --depth -1`.
+- Root `.gitignore`: added `dist/` and `target/` (Rust build output; also has its own more specific
+  `apps/desktop/src-tauri/.gitignore` with `target/`+`gen/`).
+
+**Verified (both modes), against a real running `apps/server` (`:4000`) + `apps/web` Vite dev server
+(`:5173`), not mocked:**
+
+- `cargo check` in `src-tauri/` — compiles clean (228 crates, first pull).
+- **Dev mode**: `pnpm --filter @relay/desktop dev` (`tauri dev`) — compiled (`cargo run`, ~28s incremental)
+  and launched `target/debug/relay-desktop`. This sandboxed agent environment has no Screen Recording/
+  Accessibility TCC grant (`screencapture`/`osascript` both refused), so the window couldn't be literally
+  screenshotted from here — verified instead via `lsof`: a `com.apple.WebKit.Networking.xpc` child process
+  spawned by the app had an **established TCP connection to `localhost:5173`**, matching the Vite dev
+  server's other socket end, and the Tauri process log had zero error/fail lines. Process ran 3+ minutes
+  with no crash before being stopped.
+- **Build mode**: `pnpm --filter @relay/web build` (produces `apps/web/dist/`) then
+  `pnpm --filter @relay/desktop build` (`tauri build`) — release `cargo build` (~1m the first time,
+  ~15s incremental) then bundles `target/release/bundle/macos/Relay.app`. `Info.plist` confirmed
+  (`CFBundleIdentifier: com.relay.dev`, `CFBundleName`/`CFBundleDisplayName: Relay`, `CFBundleIconFile:
+  icon.icns`). Then launched the bundled binary directly
+  (`Relay.app/Contents/MacOS/relay-desktop`) and confirmed via the unified log (`log show --predicate
+  'process == "relay-desktop"'`) a real successful page load — `WebPageProxy::didGeneratePageLoadTiming:
+  firstVisualLayout=0.007 firstMeaningfulPaint=0.109 domContentLoaded=0.074 loadEvent=0.004
+  subresourcesFinished=0.004` — with every `WebURLSchemeTaskProxy` resource load reporting `didComplete`,
+  never `didFail`. `strings` on the compiled binary also shows the exact built asset filename
+  (`assets/index-IOuwW2lI.js`, matching that build's `vite build` output hash) embedded in the executable,
+  confirming `frontendDist` was picked up correctly. No crash report in
+  `~/Library/Logs/DiagnosticReports/`.
+
+**Deviations / caveats:**
+
+- **DMG bundling removed from `bundle.targets`** (left as `["app"]` only, was `["app", "dmg"]` initially).
+  `tauri build`'s DMG step (`bundle_dmg.sh`, from `create-dmg`) drives Finder via AppleScript to lay out the
+  DMG window/icon positions, which failed in this sandboxed shell with the same "not allowed assistive
+  access" class of error `osascript` hit directly — i.e. an environment permission gap, not a config bug.
+  The task only asked for a bundled `.app`, so this was cut rather than debugged; a normal interactive
+  Terminal session (which is how the user will actually run `pnpm --filter @relay/desktop build`) most likely
+  has the Finder-automation access this sandboxed agent shell doesn't, and `dmg` can be added back to
+  `bundle.targets` if a `.dmg` is wanted for distribution — not needed for an in-place demo `.app`.
+- **No custom Tauri IPC commands.** The desktop shell is a plain native window; all app logic still talks to
+  `apps/server` over the same HTTP/WS API the browser build uses. `@tauri-apps/api` is installed as a
+  dependency for `apps/desktop` but unused by `apps/web` — left available for later (e.g. native menu/tray)
+  rather than wiring anything now, since the task scope is "wrap the existing frontend," not add native
+  features.
+- **Backend is not bundled.** Per the task's explicit constraint, `apps/server` (Fastify+Postgres) still must
+  be started separately (`pnpm db:up && pnpm --filter @relay/server dev` or equivalent) before the desktop
+  app — in both dev and built-`.app` modes — has anything to talk to. This mirrors how `apps/web` already
+  works in a browser; the desktop app changes nothing about the backend story.
+- **Icon is a placeholder.** A flat, hand-drawn "R" mark on a dark background — fine for a hackathon demo,
+  not a designed mark. Regeneratable any time via `tauri icon <source.png> --output src-tauri/icons` from a
+  real 1024×1024 source if a proper icon shows up before the demo.
+
+**How to run it:**
+
+```bash
+# one-time, if Rust isn't installed:
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+# then open a new terminal (or `source "$HOME/.cargo/env"`) so `cargo`/`rustc` are on PATH
+
+pnpm install   # picks up @tauri-apps/cli for apps/desktop
+
+# dev mode — assumes `pnpm db:up` and the server+web dev servers are already running
+# (per the Environment notes / Phase-2-UI instructions above: `pnpm --filter @relay/server dev` on :4000,
+# `pnpm --filter @relay/web dev` on :5173, or the root `pnpm dev` which now excludes apps/desktop)
+pnpm --filter @relay/desktop dev        # or: pnpm desktop:dev
+# opens a native "Relay" window (1440x900) loading http://localhost:5173
+
+# build mode — produces a real .app; also rebuilds the web bundle first via beforeBuildCommand
+pnpm --filter @relay/desktop build      # or: pnpm desktop:build
+open apps/desktop/src-tauri/target/release/bundle/macos/Relay.app
+# (still needs the server running separately at :4000 for the app to have data to show)
+```

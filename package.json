@@ -5,7 +5,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "db:up": "docker compose up -d db && ./scripts/wait-for-pg.sh",
-    "dev": "pnpm -r --parallel --filter './apps/*' dev",
+    "dev": "pnpm -r --parallel --filter './apps/*' --filter '!./apps/desktop' dev",
     "typecheck": "pnpm -r exec -- sh -c 'test -f tsconfig.json && tsc --noEmit || true'",
     "lint": "eslint .",
     "test": "pnpm -r --workspace-concurrency=1 --if-present test",
@@ -14,6 +14,8 @@
     "rebuild": "pnpm --filter @relay/db rebuild",
     "replay": "pnpm --filter @relay/server replay",
     "reset": "pnpm --filter @relay/server reset",
+    "desktop:dev": "pnpm --filter @relay/desktop dev",
+    "desktop:build": "pnpm --filter @relay/desktop build",
     "verify": "pnpm typecheck && pnpm test"
   },
   "devDependencies": {

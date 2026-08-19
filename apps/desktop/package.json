@@ -1,0 +1,17 @@
+{
+  "name": "@relay/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Relay native macOS desktop shell (Tauri 2) wrapping apps/web",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "pnpm --filter @relay/web build && tauri build",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.1"
+  }
+}
