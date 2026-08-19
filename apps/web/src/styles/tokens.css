@@ -1,0 +1,73 @@
+:root {
+  /* Surfaces */
+  --bg-app: #08090a;
+  --bg-sidebar: #0f1011;
+  --bg-raised: #141516;
+  --bg-hover: rgba(255, 255, 255, 0.03);
+  --bg-active: rgba(255, 255, 255, 0.06);
+  --bg-selected: rgba(94, 106, 210, 0.12);
+  --bg-input: #141516;
+  --bg-overlay: rgba(0, 0, 0, 0.5);
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-default: #23252a;
+  --border-strong: #34343a;
+  --focus-ring: #5e6ad2;
+
+  /* Text ladder */
+  --text-primary: #f7f8f8;
+  --text-secondary: #d0d6e0;
+  --text-muted: #8a8f98;
+  --text-faint: #62666d;
+
+  /* Accent & semantic */
+  --accent: #5e6ad2;
+  --accent-hover: #6c78e0;
+  --accent-text: #828fff;
+  --red: #eb5757;
+  --orange: #f2994a;
+  --yellow: #f2c94c;
+  --green: #4cb782;
+  --teal: #26b5ce;
+  --purple: #5e6ad2;
+  --gray: #8a8f98;
+
+  /* Agent identity (Relay addition, AIG-compliant) */
+  --agent: #7c5cff;
+
+  /* Radii */
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --radius-xl: 12px;
+
+  /* Shadows */
+  --shadow-popover: 0px 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-default);
+  --shadow-modal: 0px 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-default);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+body {
+  font-family: 'Inter Variable', -apple-system, 'Segoe UI', sans-serif;
+  font-feature-settings: 'cv01', 'ss03';
+  -webkit-font-smoothing: antialiased;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
