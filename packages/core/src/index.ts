@@ -1,3 +1,6 @@
 export * from './eventstore'
 export * from './identifier'
 export * from './ordering'
+export * from './policy'
+export * from './ranking'
+export * from './trust'
