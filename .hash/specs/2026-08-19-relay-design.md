@@ -47,7 +47,7 @@ DevRev data migration, human auth/SSO/RBAC (a seeded user switcher stands in), m
 | Backend | Fastify 5 — single service: REST API + WebSocket + webhooks + pipelines + cron |
 | Database | Postgres 16 (docker compose), Drizzle ORM + drizzle-kit migrations, `pg_trgm` extension |
 | Pub/sub | Postgres `LISTEN/NOTIFY` → WebSocket fanout. **No queue/broker.** |
-| Frontend | React 18 + Vite + Tailwind CSS v4 + TanStack Query v5 + React Router (SPA) + Radix UI primitives + `cmdk` |
+| Frontend | React 18 + Vite + Tailwind CSS v4 + TanStack Query v5 + React Router v7 (SPA/library mode) + Radix UI primitives + `cmdk` |
 | MCP server | `@modelcontextprotocol/sdk` (TypeScript), stdio + streamable HTTP transports, shares the DB layer |
 | LLM | Anthropic API via adapter port. Default model `claude-sonnet-5` (env-overridable); all calls strict-JSON-schema, zod-validated; deterministic fixture provider when no API key |
 | Desktop | Tauri 2 wrapper around the web build (final phase) |
@@ -94,7 +94,7 @@ appendEvent(tx, {source, type, actorType, actorId, payload, dedupeKey?, via}) �
 - **Rebuild:** `pnpm rebuild` truncates all derived tables and replays the event log through the reducers. A test asserts byte-identical derived state after rebuild. This command is demoable ("delete the cache, the truth survives").
 - Events carry `via: 'live' | 'replay'` so the demo panel can badge replayed traffic; reducers ignore `via`.
 
-Pipelines (F2/F3/F6/F7/F8) are **async post-commit reactions** to events (in-process listener on the NOTIFY stream + direct dispatch). Pipeline outputs re-enter through `appendEvent` (e.g. `pipeline.review.completed`). LLM latency therefore never blocks event ingestion.
+Pipelines (F2/F3/F6/F7/F8) are **async post-commit reactions** to events (in-process listener on the NOTIFY stream + direct dispatch). Pipeline outputs re-enter through `appendEvent` with `source='system'`, `actor_type='system'` (e.g. `pipeline.review.completed`). LLM latency therefore never blocks event ingestion.
 
 ### 2.4 Event flow
 
@@ -273,7 +273,7 @@ Tools (zod-schema'd; names/shape are the API contract):
 ### F7 · Auto-standup & daily agent report — P1
 
 - Cron (node-cron in server, default 09:30 IST) per team: window events since last standup → LLM `standupDigest` → markdown digest: shipped / moved / blocked, humans and agents in one standup ("🤖 claude-payments closed 4 tickets; blocked on staging creds") → post to team Slack channel + store.
-- On-demand: "Generate my standup" from cmd+K and MCP (`get_my_queue` companion prompt is out of scope; the UI/cron path is the feature).
+- On-demand: "Generate my standup" from cmd+K → same pipeline scoped to the current user; result shown in a modal with "Post to Slack" action.
 - **Acceptance:** after running the demo flow, the generated digest accurately narrates everything that just happened (the demo closer).
 
 ### F8 · On-call bot — P1 (thin)
@@ -366,6 +366,7 @@ The desktop UI is a **pixel-faithful clone of Linear's dark theme**. Where Linea
 - State icons exactly Linear's: Backlog dashed circle · Todo hollow circle · In Progress half-filled yellow circle · In Review half-filled teal · Done filled `#5e6ad2` circle with check · Canceled gray crossed. Priority icons: Urgent orange filled square with "!" · High/Medium/Low = 3/2/1 signal bars · None dashed.
 - Selection: `x` toggles, `shift+↑/↓` and `shift+click` extend; selection summary bar appears bottom-center with bulk actions (status `s`, assignee `a`, priority `p`, label `l`).
 - Context menu (right-click): status, assignee, delegate, priority, labels, project, "Copy ID `cmd+.`", "Open in GitHub" when PR-linked.
+- **Triage view** = this list scoped to the triage category; pending F2 drafts render as rows with inline Confirm / Edit / Discard actions and a `draft` chip.
 
 ### 5.5 Board view
 
@@ -485,7 +486,7 @@ A Playwright E2E drives exactly this and asserts each checkpoint.
 ## 9. Testing strategy
 
 - **Unit (Vitest, `packages/core`):** every reducer (event in → derived rows out), policy engine table-driven cases, attention ranking, identifier allocation, fractional ordering, dedupe.
-- **Integration (Vitest + testcontainers or docker-compose PG):** webhook routes with signed fixtures (`fastify.inject`), MCP tools via SDK client against a test server (auth, scopes, provenance), pipelines end-to-end with sim adapters, **rebuild determinism** (replay scenario → snapshot derived state → `pnpm rebuild` → assert identical).
+- **Integration (Vitest against the docker-compose Postgres, separate `relay_test` database):** webhook routes with signed fixtures (`fastify.inject`), MCP tools via SDK client against a test server (auth, scopes, provenance), pipelines end-to-end with sim adapters, **rebuild determinism** (replay scenario → snapshot derived state → `pnpm rebuild` → assert identical).
 - **E2E (Playwright):** demo-flow scenario end-to-end; keyboard-only session (create → triage → status → approve, no mouse); palette; peek; board drag; WS live-update assertion (second browser context sees the change < 5s).
 - **Visual regression (Playwright screenshots):** issue list, board, detail, Inbox, palette — pixel-diff against committed goldens (the "looks like Linear" regression net).
 - CI: `pnpm verify` = typecheck + lint (eslint) + unit + integration; E2E in a separate job. All phases end green.
