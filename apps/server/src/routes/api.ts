@@ -279,7 +279,14 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
 
   app.get('/api/agents/:id', async (req, reply) => {
     const { id } = req.params as { id: string }
-    const agent = await ctx.db.execute(sql`select * from agents where id = ${id} or name = ${id}`)
+    // :id may be a real uuid OR the agent's slug `name` (the UI links to both,
+    // e.g. the command palette uses name, the directory uses id) — casting the
+    // uuid column to text avoids Postgres throwing "invalid input syntax for
+    // type uuid" when `id` isn't a valid uuid literal (a real bug hit while
+    // manually verifying the Agents UI: `/api/agents/claude-payments` 500'd
+    // because `id = 'claude-payments'` tries to parse the string as uuid
+    // before the `or name = ...` branch is even considered).
+    const agent = await ctx.db.execute(sql`select * from agents where id::text = ${id} or name = ${id}`)
     if (!agent.rows[0]) return reply.code(404).send({ error: 'not found' })
     const agentRow = agent.rows[0] as any
     const [sessions, capabilityEvents] = await Promise.all([

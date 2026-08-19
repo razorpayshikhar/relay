@@ -51,6 +51,27 @@ export function initials(name: string): string {
   return name.slice(0, 2).toUpperCase()
 }
 
+/**
+ * Resolves an event/activity `actor_id` to a human-readable name. Most
+ * UI-originated writes carry a handle/agent-name string already, but a few
+ * paths (the seed script's `ui.item.created` for pre-seeded issues) carry a
+ * raw user/agent uuid instead — so this tries id-then-handle/name for
+ * both tables rather than assuming one shape. Falls back to the raw value
+ * so an unresolvable id is still visible instead of disappearing.
+ */
+export function resolveActorName(actorType: string, actorId: string | null, boot: BootstrapData): string {
+  if (!actorId) return 'system'
+  if (actorType === 'agent') {
+    const agent = boot.agents.find((a) => a.id === actorId || a.name === actorId)
+    return agent?.display_name ?? actorId
+  }
+  if (actorType === 'human') {
+    const user = boot.users.find((u) => u.id === actorId || u.handle === actorId)
+    return user?.name ?? actorId
+  }
+  return actorId
+}
+
 /** Postgres timestamptz comes back over the wire as `2026-08-19 16:53:47.551+00`
  * (space separator, no colon-less `Z`) — `new Date()` parses that inconsistently
  * across engines, so normalize to a real ISO string first. */

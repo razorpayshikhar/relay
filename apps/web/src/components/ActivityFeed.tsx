@@ -1,6 +1,6 @@
 import { AgentChip } from './Avatar'
 import { Markdown } from './Markdown'
-import { parseTimestamp } from '../lib/bootstrap'
+import { parseTimestamp, resolveActorName } from '../lib/bootstrap'
 import type { IssueDetailResponse } from '../lib/useIssueDetail'
 import type { useBootstrap } from '../lib/bootstrap'
 
@@ -46,13 +46,13 @@ function describeActivity(kind: string, body: any): string {
 
 export function ActivityFeed({ detail, boot }: { detail: IssueDetailResponse; boot: Boot }) {
   const { activities, comments } = detail
-  const agentById = new Map(boot.agents.map((a) => [a.name, a]))
+  const agentByIdOrName = (v: string | null) => (v ? boot.agents.find((a) => a.id === v || a.name === v) : undefined)
 
   type FeedEntry = { ts: string; node: React.ReactNode }
   const feed: FeedEntry[] = [
     ...activities.map((a) => {
       const isAgentNarration = a.actor_type === 'agent' && (a.kind === 'progress' || a.kind === 'handoff' || a.kind === 'blocked')
-      const agent = a.actor_id ? agentById.get(a.actor_id) : undefined
+      const agent = a.actor_type === 'agent' ? agentByIdOrName(a.actor_id) : undefined
       return {
         ts: a.created_at,
         node: (
@@ -70,7 +70,7 @@ export function ActivityFeed({ detail, boot }: { detail: IssueDetailResponse; bo
           >
             <span style={{ flexShrink: 0 }}>{a.actor_type === 'agent' ? '🤖' : a.actor_type === 'system' ? '⚙️' : '👤'}</span>
             <span>
-              <strong style={{ color: 'var(--text-secondary)' }}>{agent?.display_name ?? a.actor_id ?? 'system'}</strong>{' '}
+              <strong style={{ color: 'var(--text-secondary)' }}>{agent?.display_name ?? resolveActorName(a.actor_type, a.actor_id, boot)}</strong>{' '}
               {describeActivity(a.kind, a.body)}
               {typeof a.body?.pct === 'number' && (
                 <span className="pill" style={{ marginLeft: 6, background: 'var(--agent)', color: '#fff' }}>
@@ -84,13 +84,19 @@ export function ActivityFeed({ detail, boot }: { detail: IssueDetailResponse; bo
       }
     }),
     ...comments.map((c) => {
-      const agent = c.author_type === 'agent' ? agentById.get(c.author_id) : undefined
+      const agent = c.author_type === 'agent' ? agentByIdOrName(c.author_id) : undefined
       return {
         ts: c.created_at,
         node: (
           <div key={`c-${c.id}`} className="card" style={{ marginBottom: 8, marginTop: 4 }}>
             <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-              {agent ? <AgentChip agent={agent} size={14} /> : <>{c.author_type === 'agent' ? '🤖' : '👤'} {c.author_id}</>}
+              {agent ? (
+                <AgentChip agent={agent} size={14} />
+              ) : (
+                <>
+                  {c.author_type === 'agent' ? '🤖' : '👤'} {resolveActorName(c.author_type, c.author_id, boot)}
+                </>
+              )}
               <span className="ts">· {fmtTime(c.created_at)}</span>
             </div>
             <Markdown text={c.body} style={{ fontSize: 13 }} />

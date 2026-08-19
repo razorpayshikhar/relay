@@ -3,7 +3,7 @@ import { Avatar, AgentDiamond, ProvenanceBadge } from './Avatar'
 import { LabelPill } from './primitives'
 import { StatusMenu, PriorityMenu, AssigneeMenu, DelegateMenu, LabelMenu } from './PropertyMenus'
 import { PropertyMenu } from './PropertyMenu'
-import type { useBootstrap } from '../lib/bootstrap'
+import { resolveActorName, type useBootstrap } from '../lib/bootstrap'
 import type { IssueDetailResponse } from '../lib/useIssueDetail'
 import { Link } from '../lib/router'
 import { useState } from 'react'
@@ -155,7 +155,7 @@ export function PropertiesRail({
 
       <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
         <div style={{ fontSize: 11, color: 'var(--text-faint)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Provenance</div>
-        <ProvenanceBadge actorType={item.created_by_type} actorId={item.created_by_id} />
+        <ProvenanceBadge actorType={item.created_by_type} actorId={resolveActorName(item.created_by_type, item.created_by_id, boot)} />
       </div>
 
       {(prLinks.length > 0 || threadLinks.length > 0 || blockLinks.length > 0 || reviewUnits.length > 0) && (

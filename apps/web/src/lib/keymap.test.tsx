@@ -24,6 +24,22 @@ describe('normalizeKey', () => {
   it('treats ctrl as the cmd modifier', () => {
     expect(normalizeKey({ key: 'k', ctrlKey: true })).toBe('cmd+k')
   })
+
+  it('does not double-count shift for shifted punctuation (regression: "?" shortcuts overlay never fired)', () => {
+    // Browsers report key="?" AND shiftKey=true simultaneously for shift+/ —
+    // the character already IS the shifted form, so the combo must stay "?",
+    // not "shift+?" (which can never match KEYMAP's bare "?" entry).
+    expect(normalizeKey({ key: '?', shiftKey: true })).toBe('?')
+    expect(normalizeKey({ key: '#', shiftKey: true })).toBe('#')
+  })
+})
+
+describe('"?" resolves to help.open end-to-end (regression)', () => {
+  it('matchKey treats a shifted "?" keypress as the bare "?" binding', () => {
+    const key = normalizeKey({ key: '?', shiftKey: true })
+    const result = matchKey(null, key)
+    expect(result).toEqual({ kind: 'fire', binding: expect.objectContaining({ id: 'help.open' }) })
+  })
 })
 
 describe('matchKey — prefix-key ambiguity resolution (table-driven)', () => {

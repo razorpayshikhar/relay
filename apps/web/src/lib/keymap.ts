@@ -108,9 +108,18 @@ export function normalizeKey(e: {
 }): string {
   const raw = e.key
   if (raw === 'Meta' || raw === 'Control' || raw === 'Shift' || raw === 'Alt') return ''
+  // Shifted punctuation (shift+/ -> "?", shift+3 -> "#", shift+. -> ">"...) already
+  // bakes the Shift into the reported character — the browser gives us key="?"
+  // AND shiftKey=true simultaneously. Re-adding a "shift+" prefix here would
+  // produce "shift+?", which can never match KEYMAP's bare "?" entry (this was
+  // a real bug: the `?` shortcuts overlay never fired). Only letters and named
+  // multi-char keys (ArrowDown, etc.) get a genuine independent "shift+" prefix;
+  // a lone non-letter symbol character is left as-is.
+  const isLetter = /^[a-z]$/i.test(raw)
+  const isNamedKey = raw.length > 1
   const parts: string[] = []
   if (e.metaKey || e.ctrlKey) parts.push('cmd')
-  if (e.shiftKey) parts.push('shift')
+  if (e.shiftKey && (isLetter || isNamedKey)) parts.push('shift')
   if (e.altKey) parts.push('alt')
   let key = raw.length === 1 ? raw.toLowerCase() : raw
   switch (key) {

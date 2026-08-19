@@ -129,6 +129,14 @@ describe('GET /api/agents/:id — trust history replay', () => {
     expect(body.history).toHaveLength(3)
     expect(body.history[2].score).toBe(Number(body.agent.trust_score))
   })
+
+  it('resolves by agent name too, not just uuid (regression: name lookup 500\'d on the uuid cast)', async () => {
+    const agentId = newId()
+    await db.execute(sql`insert into agents (id, name, display_name, api_key_hash, avatar_color) values (${agentId}, 'claude-y', 'claude-y', 'sha256:x', '#7c5cff')`)
+    const res = await app.inject({ method: 'GET', url: '/api/agents/claude-y' })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().agent.id).toBe(agentId)
+  })
 })
 
 describe('/api/demo/* guard', () => {
