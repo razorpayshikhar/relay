@@ -222,6 +222,17 @@ function onDocumentKeyDown(e: KeyboardEvent) {
   if (handled) e.preventDefault()
 }
 
+/** Fires the handler for `id` from the innermost scope that registered one,
+ * exactly as a matching keypress would. Lets a non-keyboard trigger (the
+ * desktop app's native menu bar — see `lib/desktop.ts`) reuse these handlers
+ * instead of duplicating the actions they wrap. Returns false if the id is
+ * unknown or no live scope handles it. */
+export function fireBinding(id: string): boolean {
+  const binding = KEYMAP.find((b) => b.id === id)
+  if (!binding) return false
+  return dispatch(binding)
+}
+
 /** Installs the single document-level keydown listener. Idempotent — call
  * from the app root once; safe to call from tests too (no-op after first). */
 export function installKeymap(): () => void {

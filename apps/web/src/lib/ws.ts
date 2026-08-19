@@ -73,7 +73,9 @@ export function subscribeWsStatus(fn: (s: WsStatus) => void): () => void {
   return () => statusListeners.delete(fn)
 }
 
-function subscribeWs(fn: Listener): () => void {
+/** Raw push subscription. `useLiveRefresh` is the hook most callers want; this
+ * is exported for non-React consumers (the desktop Dock-badge bridge). */
+export function subscribeWs(fn: Listener): () => void {
   listeners.add(fn)
   return () => listeners.delete(fn)
 }
