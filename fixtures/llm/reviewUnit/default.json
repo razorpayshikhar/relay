@@ -1,0 +1,5 @@
+{
+  "findings": [
+    { "path": "internal/auth/token_validator.go", "line": 42, "severity": "info", "text": "Rotation window looks correct; consider adding a metric for rotation failures." }
+  ]
+}

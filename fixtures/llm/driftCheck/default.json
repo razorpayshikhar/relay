@@ -1,0 +1,4 @@
+{
+  "inScope": false,
+  "warnings": ["PR also modifies webhook retry logic — not mentioned in the linked ticket."]
+}

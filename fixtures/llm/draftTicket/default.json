@@ -1,0 +1,9 @@
+{
+  "title": "Webhook retries drop after 3 attempts on payment capture",
+  "description": "**Repro**: capture webhook retried 3x then silently stops.\n**Impact**: merchants miss capture confirmation on flaky networks.",
+  "priority": 2,
+  "teamKey": "PAY",
+  "assigneeHandle": "ridham",
+  "needsClarification": false,
+  "questions": []
+}

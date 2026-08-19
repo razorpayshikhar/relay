@@ -71,6 +71,25 @@ importers:
         specifier: 2.1.8
         version: 2.1.8(@types/node@22.10.2)(jsdom@25.0.1)
 
+  packages/adapters:
+    dependencies:
+      '@relay/db':
+        specifier: workspace:*
+        version: link:../db
+      '@relay/shared':
+        specifier: workspace:*
+        version: link:../shared
+      drizzle-orm:
+        specifier: 0.36.4
+        version: 0.36.4(@types/pg@8.11.10)(@types/react@18.3.18)(pg@8.13.1)(react@18.3.1)
+    devDependencies:
+      typescript:
+        specifier: 5.7.2
+        version: 5.7.2
+      vitest:
+        specifier: 2.1.8
+        version: 2.1.8(@types/node@22.10.2)(jsdom@25.0.1)
+
   packages/core:
     dependencies:
       '@relay/db':

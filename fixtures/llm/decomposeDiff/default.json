@@ -1,0 +1,10 @@
+{
+  "units": [
+    {
+      "name": "auth token validator",
+      "files": ["internal/auth/token_validator.go"],
+      "risk": "high",
+      "reasoning": "Modifies token validation/rotation logic on the auth-critical path — needs a human reviewer."
+    }
+  ]
+}

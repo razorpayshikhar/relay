@@ -1,0 +1,5 @@
+{
+  "summary": "Elevated 5xx on pg-router capture endpoint following recent deploy.",
+  "suspectedCause": "Deploy e4f5a6b (token rotation prep) correlates with the error spike.",
+  "severity": "sev2"
+}
