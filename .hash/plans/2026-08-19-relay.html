@@ -1,0 +1,736 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Implementation Plan — 2026-08-19</title>
+<style>
+  :root{
+    --bg:#fdfdfc; --ink:#1a1c1f; --muted:#5c6067; --faint:#8a8f98;
+    --line:#e4e4e2; --card:#f6f6f4; --accent:#5e6ad2; --code-bg:#f1f1ef;
+    --warn-bg:#fff7ed; --warn-line:#fdba74; --ok:#27a644;
+  }
+  html{background:var(--bg)}
+  body{font:15px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);
+       max-width:820px;margin:0 auto;padding:48px 24px 120px}
+  h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:0 0 4px}
+  .lede{color:var(--muted);font-size:16px;margin:0 0 28px}
+  h2{font-size:20px;letter-spacing:-.01em;margin:44px 0 10px;padding-top:18px;border-top:1px solid var(--line)}
+  h3{font-size:16px;margin:28px 0 8px}
+  h4{font-size:14px;margin:18px 0 6px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  p,li{max-width:800px}
+  code,pre{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12.5px}
+  code{background:var(--code-bg);padding:1px 5px;border-radius:4px}
+  pre{background:var(--code-bg);border:1px solid var(--line);border-radius:8px;
+      padding:12px 14px;overflow-x:auto;line-height:1.5}
+  pre code{background:none;padding:0}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;margin:12px 0}
+  th,td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+  th{background:var(--card);font-weight:600}
+  .task{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;
+        padding:16px 18px;margin:18px 0;background:#fff}
+  .task h3{margin:0 0 8px;font-size:15.5px}
+  .task .meta{font-size:13px;color:var(--muted);margin:6px 0}
+  .task .meta b{color:var(--ink)}
+  .step{margin:10px 0 4px;font-size:14px}
+  .step b{font-weight:600}
+  .banner{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:8px;
+          padding:12px 16px;font-size:14px;margin:0 0 24px}
+  .kv{display:grid;grid-template-columns:150px 1fr;gap:4px 16px;font-size:14px;margin:12px 0}
+  .kv dt{color:var(--muted)} .kv dd{margin:0}
+  .gate{background:var(--card);border:1px dashed var(--faint);border-radius:8px;padding:12px 16px;margin:16px 0;font-size:14px}
+  .gate b{color:var(--ok)}
+  ul{padding-left:22px} li{margin:3px 0}
+  .spec{color:var(--accent);font-weight:600;white-space:nowrap}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+
+<h1>Relay — Implementation Plan</h1>
+<p class="lede">A Linear-fidelity, agent-native work tracker. Event log in, decisions out. Built phase by phase, each phase demoable and green.</p>
+
+<div class="banner">
+<b>For agentic workers:</b> REQUIRED SUB-SKILL: use <code>subagent-driven-development</code> (recommended) or <code>executing-plans</code> to implement this plan task-by-task. Each task's implementation goes through <code>test-driven-development</code>, which is mandatory in this repo. Steps use checkbox (<code>[ ]</code>) syntax — flip to <code>[x]</code> in this file as you complete them. The companion spec is <code>.hash/specs/2026-08-19-relay-design.md</code>; section references like <span class="spec">§5.4</span> point into it. Read the referenced section before starting a task — the spec is the contract, this plan is the route.
+</div>
+
+<dl class="kv">
+<dt>Goal</dt><dd>Build Relay per the approved spec: an event-sourced tracker whose desktop UI is a pixel-faithful Linear dark clone, with GitHub/Slack/MCP ingestion, risk-tiered PR decomposition, an Attention Queue, and agents as first-class workers — fully functional locally with zero external credentials.</dd>
+<dt>Architecture</dt><dd>Single Fastify service + Postgres 16. Every mutation flows through <code>appendEvent()</code> → reducers in the same transaction → <code>pg_notify</code> → WebSocket. Pipelines react to committed events and re-enter through the same door. Integrations are ports with <code>sim</code> (default) and <code>real</code> implementations. React SPA supervises.</dd>
+<dt>Tech stack</dt><dd>Node ≥22 · TypeScript strict · pnpm workspaces · Fastify 5 · Drizzle + Postgres 16 (<code>pg_trgm</code>) · React 18 + Vite + Tailwind v4 + TanStack Query v5 + React Router v7 + Radix + cmdk · <code>@modelcontextprotocol/sdk</code> · <code>@anthropic-ai/sdk</code> · Vitest · Playwright · Tauri 2</dd>
+</dl>
+
+<h2 id="constraints">Global constraints (apply to every task)</h2>
+<ul>
+<li><b>Event-sourcing invariant:</b> no insert/update/delete on derived tables outside reducers in <code>packages/core/src/reducers/</code>. Route handlers, MCP tools, pipelines, and cron only call <code>appendEvent</code>. Reviewer rejects any violation. <span class="spec">§2.3</span></li>
+<li><b>TDD:</b> failing test first, minimal implementation, green, commit. Never weaken an assertion or edit a fixture to make a test pass without recording why in <code>docs/BUILDLOG.md</code>.</li>
+<li><b>Zero-credential default:</b> <code>pnpm dev</code> with only Docker Postgres must exercise every feature. Real adapters activate only via env (<code>GITHUB_MODE=real</code> etc.). <span class="spec">§6</span></li>
+<li><b>LLM fail-safe:</b> every LLM output zod-validated; on failure degrade to <code>needs_human</code>. Never auto-clear on error. <span class="spec">§7</span></li>
+<li><b>Linear fidelity:</b> UI values come from spec <span class="spec">§5.1–§5.11</span> verbatim (tokens, type scale, row anatomy, keymap). No invented colors or sizes. Dark only. Perceived interaction &lt;100ms; skeletons, never spinners.</li>
+<li><b>Versions:</b> Node ≥22, TS 5.x <code>strict:true</code>, Postgres 16. Dependencies pinned by the task that introduces them; no additional runtime deps beyond those named in tasks without a BUILDLOG entry.</li>
+<li><b>Provenance:</b> every event carries <code>actorType/actorId</code>; every UI artifact renders its provenance. Agents are never visually confusable with humans (diamond avatars, <code>Agent</code> chip, <code>--agent</code> color). <span class="spec">§5.8</span></li>
+<li><b>Identifiers:</b> issue identifiers are <code>TEAMKEY-number</code> (e.g. <code>PAY-87</code>); teams seeded are PAY, PLT, CHK. Priorities: 0 none · 1 urgent · 2 high · 3 medium · 4 low.</li>
+<li><b>Commits:</b> conventional, phase-scoped: <code>feat(p3.2): verify webhook signatures</code>. Tag <code>phase-N</code> at each phase gate.</li>
+</ul>
+
+<h2 id="protocol">Execution protocol for the long run</h2>
+<ol>
+<li><b>Order:</b> phases 0→11 strictly; tasks within a phase in order unless marked <i>parallel-safe</i>.</li>
+<li><b>Per task:</b> read the spec sections cited; write the named failing test(s); watch them fail; implement minimally; green; <code>pnpm verify</code> (typecheck+lint+unit+integration) green; commit; flip the task's checkboxes here.</li>
+<li><b>Phase gate:</b> run the gate block at the end of each phase (commands + expected observations). Only then <code>git tag phase-N</code> and append a BUILDLOG entry: what landed, deviations, decisions. BUILDLOG is the resume-state — after any context loss, read <code>docs/BUILDLOG.md</code>, the current phase section here, and the cited spec sections, then continue.</li>
+<li><b>Stuck rule:</b> 3 failed attempts on one step → stop, apply <code>systematic-debugging</code> (root cause before fix), record findings in BUILDLOG. Never delete or skip a test to proceed.</li>
+<li><b>Scope rule:</b> anything not in the spec is out (see spec Non-goals). If a genuine gap in spec or plan blocks a task, choose the smallest spec-consistent resolution, record it in BUILDLOG under <b>Deviations</b>, and continue — do not silently redesign.</li>
+<li><b>Servers:</b> run dev servers in the background; never block the loop on a foreground server.</li>
+</ol>
+
+<h2 id="filemap">File structure (responsibility map)</h2>
+<pre><code>hack/
+  docker-compose.yml            # postgres:16 + init SQL (CREATE EXTENSION pg_trgm)
+  pnpm-workspace.yaml           # apps/*, packages/*
+  package.json                  # scripts: dev, verify, test, e2e, seed, rebuild, replay, reset
+  .env.example                  # every env var with dev defaults
+  policy/risk.yaml              # F3 buckets/verdicts (hot-reloaded)
+  policy/teams.yaml             # team → owned paths → slack channel
+  fixtures/
+    replays/*.jsonl             # pr-lifecycle, slack-bug, monster-pr, incident, demo-flow
+    llm/&lt;callsite&gt;/*.json       # keyed sha256(input).json + default.json
+    seed/*.json|ts              # users, teams, items, threads, deploys, incidents
+    agent-script/run.ts         # deterministic MCP demo agent
+  packages/
+    shared/src/                 # zod: events.ts, llm.ts, api.ts, ws.ts (types only, no I/O)
+    db/src/schema.ts            # ALL tables (spec §3.1); migrations/; client.ts (createDb); testing.ts
+    db/src/seed/                # seed entrypoint (reference data direct, items via events)
+    core/src/eventstore.ts      # appendEvent, registerReducer, onCommitted, rebuildDerived
+    core/src/reducers/          # one file per event family: ui.ts, github.ts, slack.ts, mcp.ts, pipeline.ts
+    core/src/identifier.ts      # TEAMKEY-n allocation + extractRefs()
+    core/src/ordering.ts        # orderBetween() fractional ordering
+    core/src/policy.ts          # loadPolicy, bucketFiles, applyPolicy (pure)
+    core/src/ranking.ts         # attentionScore (pure)
+    core/src/trust.ts           # trustScore (pure)
+    adapters/src/types.ts       # GitHubPort, SlackPort, LLMPort, EmbeddingsPort, Adapters
+    adapters/src/github/{sim,real}.ts
+    adapters/src/slack/{sim,real}.ts
+    adapters/src/llm/{fixture,anthropic}.ts
+    adapters/src/embeddings/trgm.ts
+    mcp/src/{server,tools,auth}.ts + bin/relay-mcp.ts
+  apps/server/src/
+    index.ts config.ts bus.ts ws.ts
+    routes/{api,webhooks,demo,mcp-mount}.ts
+    pipelines/{draft,review,dependency,standup,incident}.ts
+    cron.ts
+  apps/server/scripts/replay.ts # signs + posts replay jsonl
+  apps/web/src/
+    styles/tokens.css           # spec §5.1 verbatim
+    lib/{api,ws,keymap,queries,format}.ts
+    components/ui/*             # Radix wrappers: Menu, Popover, Dialog, Toast, Tooltip, Kbd
+    components/*                # StateIcon, PriorityIcon, LabelPill, AgentChip, ProvenanceBadge,
+                                #   IssueRow, IssueList, Board, PropertiesRail, ActivityFeed,
+                                #   CommandPalette, ShortcutOverlay, DecisionCard, DependencyGraph
+    routes/*                    # AppShell, Inbox, MyIssues, Triage, TeamIssues, TeamBoard,
+                                #   IssueDetail(+Peek), Projects, ProjectPage, Agents, AgentProfile,
+                                #   Reports, Demo
+  apps/desktop/                 # Tauri 2 (phase 11)
+  docs/{BUILDLOG.md, demo-runbook.md, real-integrations.md}
+</code></pre>
+
+<h2 id="registry">Interface registry (cross-task contracts — exact names)</h2>
+<p>Every later task consumes these exact symbols. A task that introduces a symbol lists it under <b>Produces</b>; if you must diverge, update this registry and BUILDLOG in the same commit.</p>
+<pre><code>// packages/shared/src/events.ts
+export type Source = 'github'|'slack'|'mcp'|'ui'|'cron'|'alert'|'system'
+export type ActorType = 'human'|'agent'|'system'
+export type Via = 'live'|'replay'
+export interface EventInput { source: Source; type: string; actorType: ActorType;
+  actorId?: string|null; payload: unknown; dedupeKey?: string; via?: Via }
+export interface RelayEvent { id: string; seq: number; source: Source; type: string;
+  actorType: ActorType; actorId: string|null; payload: unknown; dedupeKey: string|null;
+  via: Via; createdAt: string }
+export interface Touched { kind: 'work_item'|'attention'|'draft'|'pr'|'agent'|'project'
+  |'standup'|'team'|'review_unit'; id: string }
+
+// packages/shared/src/ws.ts
+export interface WsMessage { seq: number; type: string; entities: Touched[] }
+
+// packages/db/src/client.ts
+export function createDb(url: string): Db          // drizzle NodePgDatabase&lt;typeof schema&gt;
+export type Db; export type DbTx                   // exported from db package
+
+// packages/core/src/eventstore.ts
+export type Reducer = (tx: DbTx, event: RelayEvent) =&gt; Promise&lt;Touched[]&gt;
+export function registerReducer(type: string, r: Reducer): void
+export function appendEvent(db: Db, input: EventInput):
+  Promise&lt;{ event: RelayEvent; duplicate: boolean; touched: Touched[] }&gt;
+export function onCommitted(fn: (e: RelayEvent, touched: Touched[]) =&gt; void): () =&gt; void
+export function rebuildDerived(db: Db): Promise&lt;{ replayed: number }&gt;
+
+// packages/core/src/identifier.ts
+export function extractRefs(text: string): string[]        // ['PAY-42']
+export function allocateIdentifier(tx: DbTx, teamId: string): Promise&lt;{number: number; identifier: string}&gt;
+
+// packages/core/src/ordering.ts
+export function orderBetween(a: number|null, b: number|null): number
+
+// packages/core/src/policy.ts
+export type Risk = 'low'|'medium'|'high'
+export type Verdict = 'auto_cleared'|'agent_review'|'needs_human'
+export interface RiskPolicy { buckets: {name: string; globs: string[]; verdict?: Verdict}[];
+  needsHumanGlobs: string[]; incidentGlobs: string[] }
+export function loadPolicy(yamlText: string): RiskPolicy
+export function bucketFiles(p: RiskPolicy, files: PRFile[]):
+  { bucketed: Record&lt;string, PRFile[]&gt;; rest: PRFile[] }
+export function applyPolicy(p: RiskPolicy, unit: {name: string; files: PRFile[]; risk: Risk}): Verdict
+
+// packages/core/src/ranking.ts
+export type AttentionKind = 'review_unit'|'draft_confirm'|'agent_blocker'|'handoff'
+  |'dependency_request'|'incident_triage'
+export function attentionScore(a: { kind: AttentionKind; risk?: Risk; createdAt: string;
+  affectedFiles?: number; affectedTeams?: number }, now: Date):
+  { score: number; components: { risk: number; staleness: number; blastRadius: number } }
+
+// packages/core/src/trust.ts
+export function trustScore(s: { merged: number; reverted: number; accepted: number;
+  overrides: number; handoffs: number; sessions: number }): number   // 0..100, spec §F9 formula
+
+// packages/adapters/src/types.ts
+export interface PRFile { path: string; additions: number; deletions: number; patch?: string }
+export interface PRData { repo: string; number: number; title: string; body: string;
+  headBranch: string; baseBranch: string; authorType: ActorType; authorId: string;
+  additions: number; deletions: number; files: PRFile[]; url: string;
+  state: 'open'|'merged'|'closed' }
+export interface GitHubPort { getPR(repo: string, n: number): Promise&lt;PRData&gt;;
+  upsertComment(repo: string, n: number, marker: string, body: string): Promise&lt;void&gt;;
+  submitReview(repo: string, n: number, verdict: 'approve'|'request_changes', body: string): Promise&lt;void&gt; }
+export interface SlackMessage { channel: string; ts: string; threadTs?: string;
+  userId: string; text: string; blocks?: unknown }
+export interface SlackPort { postMessage(a: { channel: string; text: string; blocks?: unknown;
+  threadTs?: string }): Promise&lt;{ ts: string }&gt;;
+  fetchThread(channel: string, threadTs: string): Promise&lt;SlackMessage[]&gt; }
+export interface LLMPort {
+  draftTicket(i: { thread: SlackMessage[]; teams: {key: string; name: string}[] }): Promise&lt;DraftOutput&gt;
+  decomposeDiff(i: { pr: PRData; rest: PRFile[] }): Promise&lt;DecomposeOutput&gt;
+  reviewUnit(i: { pr: PRData; unit: { name: string; files: PRFile[] } }): Promise&lt;ReviewUnitOutput&gt;
+  driftCheck(i: { ticket: { identifier: string; title: string; description: string };
+    units: { name: string; reasoning: string }[] }): Promise&lt;DriftOutput&gt;
+  standupDigest(i: { teamKey: string; date: string; events: RelayEvent[] }): Promise&lt;StandupOutput&gt;
+  triageIncident(i: { alert: unknown; deploys: unknown[]; similar: unknown[] }): Promise&lt;TriageOutput&gt;
+  clarify(i: { thread: SlackMessage[] }): Promise&lt;ClarifyOutput&gt; }
+export interface EmbeddingsPort { similarItems(text: string, opts?: { teamId?: string;
+  threshold?: number }): Promise&lt;{ workItemId: string; score: number }[]&gt; }
+export interface Adapters { github: GitHubPort; slack: SlackPort; llm: LLMPort; embeddings: EmbeddingsPort }
+
+// packages/shared/src/llm.ts (zod schemas; z.infer exports of the same names)
+DraftOutput      { title: string; description: string; priority: 1|2|3|4; teamKey: string;
+                   assigneeHandle?: string; needsClarification: boolean; questions: string[] }
+DecomposeOutput  { units: { name: string; files: string[]; risk: Risk; reasoning: string }[] }
+ReviewUnitOutput { findings: { path: string; line?: number; severity: 'info'|'warn'|'blocker'; text: string }[] }
+DriftOutput      { inScope: boolean; warnings: string[] }
+StandupOutput    { markdown: string }
+TriageOutput     { summary: string; suspectedCause?: string; severity: 'sev1'|'sev2'|'sev3' }
+ClarifyOutput    { needed: boolean; questions: string[] }
+
+// apps/server/src/bus.ts
+export interface PipelineCtx { db: Db; adapters: Adapters; config: RelayConfig }
+export type PipelineHandler = (event: RelayEvent, ctx: PipelineCtx) =&gt; Promise&lt;void&gt;
+export function onEvent(type: string|string[], h: PipelineHandler): void
+export function startBus(ctx: PipelineCtx): void   // subscribes onCommitted, dispatches async
+
+// apps/server — REST surface (all under /api, current user = `x-relay-user` header)
+GET  /api/bootstrap                     → { users, teams, states, labels, agents, projects }
+GET  /api/items?team&state&assignee&project&q&type
+GET  /api/items/:identifier             → item + links + activities + comments + reviewUnits + session
+POST /api/items                         → emits ui.item.created
+PATCH /api/items/:id                    → emits granular ui.item.* events per changed field
+POST /api/items/:id/comments            → ui.item.commented
+GET  /api/inbox                         → ranked attention items for current user
+POST /api/attention/:id/resolve { action } | /dismiss | /reopen
+GET  /api/drafts · POST /api/drafts/:id/confirm|discard|link { targetIdentifier? }
+GET  /api/projects/:id                  → computed status + dependency graph {nodes, edges}
+GET  /api/agents · GET /api/agents/:id  → profile + sessions + capabilities
+GET  /api/standups?team · POST /api/standups/generate { teamKey?, userHandle? }
+POST /webhooks/github|slack|alerts      · GET /ws
+GET  /api/demo/state · POST /api/demo/replay { scenario, step? } · POST /api/demo/reset
+</code></pre>
+
+<h2 id="phases">Phase index</h2>
+<table>
+<tr><th>#</th><th>Phase</th><th>Lands</th><th>Spec</th></tr>
+<tr><td>0</td><td>Scaffold</td><td>monorepo, Docker PG, CI verify, tokens, app shell</td><td>§2.1–2.2, §5.1–5.3</td></tr>
+<tr><td>1</td><td>Event core</td><td>schema, appendEvent+reducers, identifiers, seed, rebuild</td><td>§2.3, §3</td></tr>
+<tr><td>2</td><td>Linear UI core</td><td>REST+WS, sidebar, list, board, detail+peek, palette, keymap</td><td>§5</td></tr>
+<tr><td>3</td><td>F1 + replay</td><td>GitHub sim, signed webhooks, replay CLI, auto-transitions</td><td>§F1, §6</td></tr>
+<tr><td>4</td><td>F4 MCP</td><td>MCP server+tools, agent auth, sessions UI, demo agent</td><td>§F4</td></tr>
+<tr><td>5</td><td>F2 Slack→ticket</td><td>Slack sim, LLM port, draft pipeline, Triage, demo panel v1</td><td>§F2, §5.12</td></tr>
+<tr><td>6</td><td>F3 decomposition</td><td>policy engine, monster PR, drift, GH comment, units UI</td><td>§F3</td></tr>
+<tr><td>7</td><td>F5 Inbox</td><td>ranking, decision cards, action wiring, undo</td><td>§F5, §5.9</td></tr>
+<tr><td>8</td><td>F6 dependencies</td><td>ownership, inference, cross-team pings, graph</td><td>§F6, §5.7</td></tr>
+<tr><td>9</td><td>F7+F8</td><td>standup cron+digest, alerts→incident triage, full demo-flow</td><td>§F7, §F8, §8</td></tr>
+<tr><td>10</td><td>F9 ledger</td><td>capability events, trust scores, Agents pages</td><td>§F9, §5.8</td></tr>
+<tr><td>11</td><td>Ship</td><td>real adapters, Tauri, goldens, runbook, docs</td><td>§6, §9, §10</td></tr>
+</table>
+
+<h2 id="phase0">Phase 0 — Scaffold</h2>
+<p>Objective: a bootable monorepo where <code>pnpm verify</code> is green, Postgres runs in Docker, and the web app renders the dark shell with Linear tokens. Spec <span class="spec">§2.1–2.2, §5.1–5.3</span>.</p>
+
+<div class="task"><h3>Task 0.1 — Monorepo + Docker + verify pipeline</h3>
+<p class="meta"><b>Create:</b> <code>pnpm-workspace.yaml</code>, root <code>package.json</code>, <code>tsconfig.base.json</code>, <code>eslint.config.js</code>, <code>docker-compose.yml</code>, <code>docker/initdb/01-extensions.sql</code>, <code>.env.example</code>, <code>README.md</code>, <code>docs/BUILDLOG.md</code><br>
+<b>Produces:</b> scripts <code>pnpm verify</code> (typecheck+lint+test), <code>pnpm dev</code>, <code>pnpm db:up</code>; Postgres on <code>localhost:5433</code> (avoid host conflicts), db <code>relay</code> + <code>relay_test</code>, extension <code>pg_trgm</code>.</p>
+<p class="step">[ ] <b>Step 1 — Files.</b> Workspace = <code>apps/*</code>, <code>packages/*</code>. Root scripts:</p>
+<pre><code>{ "scripts": {
+  "db:up": "docker compose up -d db && ./scripts/wait-for-pg.sh",
+  "dev": "pnpm -r --parallel --filter './apps/*' dev",
+  "typecheck": "pnpm -r exec tsc --noEmit",
+  "lint": "eslint .",
+  "test": "vitest run",
+  "e2e": "playwright test",
+  "seed": "pnpm --filter @relay/db seed",
+  "rebuild": "pnpm --filter @relay/db rebuild",
+  "replay": "pnpm --filter @relay/server replay",
+  "reset": "pnpm --filter @relay/server reset",
+  "verify": "pnpm typecheck && pnpm lint && pnpm test" } }</code></pre>
+<p><code>docker-compose.yml</code>: <code>postgres:16</code>, port <code>5433:5432</code>, user/pass <code>relay/relay</code>, volume, healthcheck; <code>01-extensions.sql</code> creates databases <code>relay</code>, <code>relay_test</code> and <code>CREATE EXTENSION IF NOT EXISTS pg_trgm;</code> in both. <code>.env.example</code> lists every var with dev defaults: <code>DATABASE_URL=postgres://relay:relay@localhost:5433/relay</code>, <code>PORT=4000</code>, <code>GITHUB_MODE=sim</code>, <code>SLACK_MODE=sim</code>, <code>LLM_MODE=sim</code>, <code>RELAY_LLM_MODEL=claude-sonnet-5</code>, <code>ANTHROPIC_API_KEY=</code>, <code>GITHUB_WEBHOOK_SECRET=dev-github-secret</code>, <code>SLACK_SIGNING_SECRET=dev-slack-secret</code>, <code>RELAY_STANDUP_CRON=30 9 * * *</code>, <code>TZ=Asia/Kolkata</code>.</p>
+<p class="step">[ ] <b>Step 2 — Verify.</b> <code>pnpm db:up</code> then <code>psql postgres://relay:relay@localhost:5433/relay -c "select 'ok'"</code> → ok; <code>pnpm verify</code> green (no packages yet ⇒ trivially green). Commit <code>feat(p0.1): monorepo scaffold + docker postgres</code>.</p>
+</div>
+
+<div class="task"><h3>Task 0.2 — <code>packages/shared</code>: event + ws types</h3>
+<p class="meta"><b>Create:</b> <code>packages/shared/src/{events,ws,index}.ts</code>, <code>packages/shared/test/events.test.ts</code><br>
+<b>Produces:</b> registry types <code>Source, ActorType, Via, EventInput, RelayEvent, Touched, WsMessage</code> + zod schema <code>eventInputSchema</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing test.</b></p>
+<pre><code>import { eventInputSchema } from '../src/events'
+it('accepts a minimal event and defaults via=live', () => {
+  const e = eventInputSchema.parse({ source: 'ui', type: 'ui.item.created',
+    actorType: 'human', actorId: 'shikhar', payload: {} })
+  expect(e.via).toBe('live')
+})
+it('rejects unknown source', () => {
+  expect(() => eventInputSchema.parse({ source: 'jira', type: 'x',
+    actorType: 'human', payload: {} })).toThrow()
+})</code></pre>
+<p class="step">[ ] <b>Step 2</b> — run <code>pnpm --filter @relay/shared test</code> → FAIL (module missing). <b>Step 3</b> — implement types exactly as the registry defines. <b>Step 4</b> — green. <b>Step 5</b> — commit <code>feat(p0.2): shared event types</code>.</p>
+</div>
+
+<div class="task"><h3>Task 0.3 — <code>apps/server</code> skeleton</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/{index,app,config}.ts</code>, <code>apps/server/test/health.test.ts</code><br>
+<b>Produces:</b> <code>buildApp(cfg): FastifyInstance</code> (no listen — testable via inject), <code>loadConfig(env): RelayConfig</code> ({ databaseUrl, port, modes: {github, slack, llm}, secrets, llmModel, standupCron }).</p>
+<p class="step">[ ] <b>Step 1 — Failing test:</b> <code>buildApp</code> + <code>app.inject GET /healthz</code> → 200 <code>{ok:true}</code>. <b>Step 2</b> fail → <b>Step 3</b> Fastify 5 app, pino logger, config from env with dev defaults. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p0.3): server skeleton</code>.</p>
+</div>
+
+<div class="task"><h3>Task 0.4 — <code>apps/web</code> skeleton + Linear tokens + shell</h3>
+<p class="meta"><b>Create:</b> Vite React TS app; <code>src/styles/tokens.css</code> (spec <span class="spec">§5.1</span> verbatim); fonts via <code>@fontsource-variable/inter</code> + <code>@fontsource/jetbrains-mono</code> (self-hosted, no CDN); <code>src/routes/AppShell.tsx</code>; <code>src/main.tsx</code>; vitest + @testing-library/react.<br>
+<b>Produces:</b> app shell grid (sidebar 244px placeholder + content), global styles: <code>background: var(--bg-app)</code>, <code>font-feature-settings:"cv01","ss03"</code>, 13px base, antialiased.</p>
+<p class="step">[ ] <b>Step 1 — Failing test:</b> render <code>&lt;AppShell/&gt;</code> → <code>getByRole('navigation')</code> exists and computed style of body font-size is 13px (jsdom: assert class/token wiring instead: root element has <code>data-theme="dark"</code> and tokens.css imported). <b>Step 2</b> fail → <b>Step 3</b> implement. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p0.4): web shell + Linear tokens</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 0 gate:</b> <code>pnpm db:up && pnpm verify</code> green · <code>pnpm dev</code> → server :4000/healthz ok, web :5173 renders near-black shell with sidebar · tag <code>phase-0</code> · BUILDLOG entry.</div>
+
+<h2 id="phase1">Phase 1 — Event core</h2>
+<p>Objective: the invariant is real — schema migrated, <code>appendEvent</code> + reducers + NOTIFY, identifiers allocate atomically, seed produces the demo workspace, rebuild replays deterministically. Spec <span class="spec">§2.3, §3</span>. Integration tests run against <code>relay_test</code>.</p>
+
+<div class="task"><h3>Task 1.1 — Drizzle schema + migrations + test harness</h3>
+<p class="meta"><b>Create:</b> <code>packages/db/src/{schema,client,testing}.ts</code>, <code>packages/db/migrations/*</code>, <code>packages/db/test/schema.test.ts</code><br>
+<b>Produces:</b> every table from spec <span class="spec">§3.1</span> with exact columns/enums; <code>createDb(url)</code>; <code>testDb()</code> (connect to <code>relay_test</code>, run migrations, truncate-all helper <code>resetDb()</code>).</p>
+<p class="step">[ ] <b>Step 1 — Failing test:</b> migrations apply on empty <code>relay_test</code>; <code>information_schema</code> contains all 20 tables (<code>events, users, teams, workflow_states, projects, labels, work_items, work_item_labels, links, prs, review_units, drafts, agents, agent_sessions, capability_events, activities, comments, attention_items, standups, deploys</code>); unique indexes on <code>events.dedupe_key</code>, <code>work_items.identifier</code>, <code>prs(repo,number)</code>.</p>
+<p class="step">[ ] <b>Step 2</b> fail → <b>Step 3</b> write schema verbatim from spec §3.1 (jsonb columns typed via <code>$type&lt;&gt;</code>), generate migration with drizzle-kit. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p1.1): full schema + migrations</code>.</p>
+</div>
+
+<div class="task"><h3>Task 1.2 — <code>appendEvent</code>: append → reduce → NOTIFY, dedupe</h3>
+<p class="meta"><b>Create:</b> <code>packages/core/src/eventstore.ts</code>, <code>packages/core/test/eventstore.test.ts</code><br>
+<b>Consumes:</b> <code>Db/DbTx</code>, <code>eventInputSchema</code>. <b>Produces:</b> <code>appendEvent</code>, <code>registerReducer</code>, <code>onCommitted</code>, <code>rebuildDerived</code> (registry signatures).</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b></p>
+<pre><code>it('appends, runs reducer in same tx, notifies', async () => {
+  registerReducer('test.noop', async (_tx, _e) => [{ kind: 'team', id: 't1' }])
+  const notified = listenOnce(db, 'relay_events')       // helper: pg LISTEN promise
+  const { event, touched } = await appendEvent(db, { source: 'ui', type: 'test.noop',
+    actorType: 'system', payload: {} })
+  expect(event.seq).toBeGreaterThan(0)
+  expect(touched).toEqual([{ kind: 'team', id: 't1' }])
+  expect((await notified).type).toBe('test.noop')
+})
+it('dedupes on dedupeKey', async () => {
+  const a = await appendEvent(db, k); const b = await appendEvent(db, k)
+  expect(b.duplicate).toBe(true); expect(b.event.id).toBe(a.event.id)
+  expect(await countEvents(db)).toBe(1)
+})
+it('throws on unregistered type', async () =>
+  expect(appendEvent(db, { ...k, type: 'no.reducer' })).rejects.toThrow(/no reducer/i))
+it('rolls back event row when reducer throws', async () => { /* reducer throws → 0 rows */ })</code></pre>
+<p class="step">[ ] <b>Step 2</b> fail → <b>Step 3</b> implement: tx { insert events (on conflict dedupe_key do nothing → fetch existing + return duplicate); run reducer; <code>pg_notify('relay_events', JSON.stringify({seq, type, entities: touched}))</code> }; after commit fire <code>onCommitted</code> subscribers. <code>rebuildDerived</code>: truncate all derived tables (NOT events, users, teams, workflow_states, labels, agents, projects, deploys), replay events by seq through reducers. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p1.2): appendEvent core invariant</code>.</p>
+</div>
+
+<div class="task"><h3>Task 1.3 — Identifiers + <code>ui.item.created</code> reducer</h3>
+<p class="meta"><b>Create:</b> <code>packages/core/src/identifier.ts</code>, <code>packages/core/src/reducers/ui.ts</code> (start), tests.<br>
+<b>Produces:</b> <code>allocateIdentifier</code> (atomic <code>UPDATE teams SET next_issue_number = next_issue_number + 1 … RETURNING</code>), <code>extractRefs</code> with regex <code>/(?:^|[^A-Z0-9-])([A-Z]{2,5}-\d+)/g</code>, reducer for <code>ui.item.created</code> (payload: {teamId, title, description?, stateId?, priority?, assigneeUserId?, delegateAgentId?, projectId?, parentId?, labels?, source?, type?}) writing <code>work_items</code> (+ default state = team's Todo unless given, sort_order = max+1000) and an <code>activities</code> row kind <code>created</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> 10 concurrent <code>appendEvent(ui.item.created)</code> for one team → identifiers PAY-1…PAY-10 unique; <code>extractRefs('fix PAY-42 via PLT-7x REL-9')</code> → <code>['PAY-42','REL-9']</code> (PLT-7x rejected); activity row exists with actor provenance copied from the event. <b>Steps 2–4</b> fail→implement→green. <b>Step 5</b> commit <code>feat(p1.3): identifier allocation + item creation</code>.</p>
+</div>
+
+<div class="task"><h3>Task 1.4 — Remaining <code>ui.*</code> reducers</h3>
+<p class="meta"><b>Modify:</b> <code>packages/core/src/reducers/ui.ts</code>; test <code>packages/core/test/reducers-ui.test.ts</code><br>
+<b>Produces:</b> reducers for <code>ui.item.state_changed</code> (sets <code>started_at</code> on first started-category entry, <code>completed_at</code>/<code>canceled_at</code> per category), <code>ui.item.updated</code> (title/description/priority/estimate/dueDate/sortOrder), <code>ui.item.assigned</code>, <code>ui.item.delegated</code>, <code>ui.item.labeled/unlabeled</code>, <code>ui.item.project_changed</code>, <code>ui.item.commented</code> (comments + activities). Each returns <code>Touched[]</code> and writes one activity row.</p>
+<p class="step">[ ] <b>Step 1 — Failing table-driven test:</b> array of {event, assertRow, assertActivity} cases, one per type above (real payloads, e.g. state change to Done asserts <code>completed_at</code> not null). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p1.4): ui reducers</code>.</p>
+</div>
+
+<div class="task"><h3>Task 1.5 — Links, relations, ordering</h3>
+<p class="meta"><b>Create:</b> <code>packages/core/src/ordering.ts</code>, reducers <code>ui.item.linked</code> / <code>ui.item.unlinked</code>; tests.<br>
+<b>Produces:</b> <code>orderBetween(a,b)</code> (midpoint; a=null→b−1000; b=null→a+1000; both null→1000); link reducer writing symmetric pairs for <code>blocks/blocked_by</code> and recomputing <code>work_items.blocked</code> (true iff any open blocking item); kinds <code>pr|slack_thread|related|duplicate_of</code> stored one-sided.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> pure ordering cases incl. repeated-midpoint precision (1e6 inserts between two keys stays finite — assert 50 iterations distinct); linking A blocks B writes both rows and sets B.blocked=true; completing A (state_changed → Done) flips B.blocked=false (state_changed reducer consults links — extend 1.4 reducer). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p1.5): links + fractional ordering</code>.</p>
+</div>
+
+<div class="task"><h3>Task 1.6 — Seed + rebuild determinism</h3>
+<p class="meta"><b>Create:</b> <code>packages/db/src/seed/index.ts</code>, <code>fixtures/seed/*.json</code>, <code>packages/db/test/rebuild.test.ts</code>; scripts <code>pnpm seed</code>, <code>pnpm rebuild</code>.<br>
+<b>Produces:</b> idempotent seed per spec <span class="spec">§8</span>: reference data written directly (users ×8 incl. Rishav/Ridham/Shikhar/Kousik, teams PAY/PLT/CHK each with <code>lead_user_id</code> set + default workflow states §3.1 colors, labels, agents ×3 with plaintext dev keys printed once + hashes stored, projects ×3, deploys, incident-history fixtures); the ~45 work items created via <code>appendEvent(ui.item.created / state_changed / …)</code> so all item state derives from the log.</p>
+<p class="step">[ ] <b>Step 1 — Failing test (THE determinism test):</b> seed → snapshot derived tables (ordered, normalized jsonb) → <code>rebuildDerived</code> → identical snapshot; run seed twice → row counts unchanged. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p1.6): seed + rebuild determinism</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 1 gate:</b> <code>pnpm verify</code> green · <code>pnpm seed && pnpm rebuild</code> exits 0 with <code>replayed: N ≥ 45</code> · psql spot-check: <code>select identifier, blocked from work_items limit 5</code> sane · tag <code>phase-1</code>.</div>
+
+<h2 id="phase2">Phase 2 — Linear UI core</h2>
+<p>Objective: the app looks and drives like Linear — list, board, detail+peek, palette, full keymap, live over WS. Spec <span class="spec">§5</span> throughout. Playwright runs against seeded dev servers (<code>playwright.config.ts</code> webServer starts server+web).</p>
+
+<div class="task"><h3>Task 2.1 — REST API + typed client</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/routes/api.ts</code>, <code>packages/shared/src/api.ts</code> (DTO zod schemas), <code>apps/web/src/lib/api.ts</code>; tests <code>apps/server/test/api.test.ts</code>.<br>
+<b>Consumes:</b> appendEvent, reducers. <b>Produces:</b> the REST surface from the registry (bootstrap, items list/detail, POST/PATCH items, comments). PATCH diffs payload vs current row and emits one granular event per changed field (<code>ui.item.state_changed</code>, <code>ui.item.assigned</code>…), actor from <code>x-relay-user</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> inject GET /api/bootstrap → seeded shape (3 teams, 8 users, 3 agents); PATCH /api/items/:id {stateId} → 200, events row <code>ui.item.state_changed</code> exists, GET detail reflects it + activity appended; PATCH with 2 fields → 2 events; unknown user header → 401. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.1): REST api + granular event emission</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.2 — WS live bridge</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/ws.ts</code> (fastify-websocket, LISTEN <code>relay_events</code> → broadcast <code>WsMessage</code>), <code>apps/web/src/lib/ws.ts</code> (reconnect w/ backoff, dispatch to TanStack Query: invalidate <code>['items']</code>, <code>['item', id]</code>, <code>['inbox']</code>… keyed by <code>Touched.kind</code>); tests.<br>
+<b>Produces:</b> query-key convention: <code>['bootstrap']</code>, <code>['items', filters]</code>, <code>['item', identifier]</code>, <code>['inbox']</code>, <code>['project', id]</code>, <code>['agents']</code>, <code>['drafts']</code>, <code>['demo']</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing integration test:</b> real listening server; ws client connects; <code>appendEvent</code> → client receives <code>{type:'ui.item.created', entities:[…]}</code> within 1s. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.2): NOTIFY→WS bridge</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.3 — Sidebar + routing + user switcher</h3>
+<p class="meta"><b>Create:</b> <code>apps/web/src/routes/{AppShell,Inbox,MyIssues,Triage,TeamIssues,TeamBoard,Projects,Agents,Reports,Demo}.tsx</code> stubs + <code>components/Sidebar.tsx</code>; Playwright <code>e2e/shell.spec.ts</code>.<br>
+<b>Produces:</b> routes <code>/inbox /my-issues /triage /team/:key/issues /team/:key/board /team/:key/triage /projects /project/:id /agents /agents/:id /reports /issue/:identifier /demo</code>; user switcher writes <code>localStorage.relayUser</code> + api client sends <code>x-relay-user</code>; sidebar per spec <span class="spec">§5.3</span> (sections, 30px rows, active states, team expansion).</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> sidebar shows Inbox/My Issues/Projects/Agents/Reports/Triage + teams PAY/PLT/CHK; clicking PAY → Issues navigates and breadcrumb reads "Payments › Issues"; switching user re-renders avatar. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.3): shell navigation</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.4 — Primitive components (icons, chips, avatars)</h3>
+<p class="meta"><b>Create:</b> <code>components/{StateIcon,PriorityIcon,LabelPill,Avatar,AgentChip,ProvenanceBadge,Kbd}.tsx</code> + vitest render tests.<br>
+<b>Produces:</b> <code>StateIcon(state)</code> — inline SVGs per spec §5.4 (backlog dashed circle, todo hollow, in-progress half-pie <code>--yellow</code>, in-review half-pie <code>--teal</code>, done filled <code>--purple</code>+check, canceled crossed); <code>PriorityIcon(priority)</code> (urgent filled square+!, 3/2/1 bars, none dashed); <code>Avatar(user)</code> circle 18px; <code>AgentChip(agent)</code> diamond avatar (rotated square, <code>--agent</code>) + name + "Agent" tag; <code>ProvenanceBadge(actorType, actorId)</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> each renders; agent visuals never render for humans (AgentChip throws if passed a user id — guard test); StateIcon done variant contains a path (check). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.4): primitives</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.5 — Issue list view</h3>
+<p class="meta"><b>Create:</b> <code>components/{IssueList,IssueRow,GroupHeader,BulkBar}.tsx</code>, wire into TeamIssues/MyIssues; Playwright <code>e2e/list.spec.ts</code>.<br>
+<b>Produces:</b> grouped-by-state list per spec <span class="spec">§5.4</span> — row anatomy exact (40px, priority icon, mono identifier col 56px, state icon, 13/510 title, labels, delegate chip, due, avatar, updated); selection model (<code>x</code>, shift+click ranges, Esc clears) in <code>lib/selection.ts</code>; bulk bar bottom-center.</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> seeded PAY issues grouped with counts; row shows identifier in mono; <code>x</code> then shift+↓ selects 2 (bulk bar reads "2 selected"); hover reveals bg change (class assertion). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.5): issue list</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.6 — Property popovers + optimistic updates</h3>
+<p class="meta"><b>Create:</b> <code>components/ui/{Menu,Popover}.tsx</code> (Radix), <code>components/PropertyMenu.tsx</code> (one generic searchable menu used for status/assignee/priority/labels/delegate/project/estimate/due); mutation helpers in <code>lib/queries.ts</code> (optimistic patch + rollback toast).<br>
+<b>Produces:</b> <code>usePatchItem(id)</code> — optimistic cache write, invalidation on WS echo; keyboard triggers wired in 2.9.</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> click state icon on a row → menu with 8 states and type-ahead; choose Done → row moves groups instantly (&lt;100ms budget: assert no loading indicator appears); reload → persisted. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.6): property menus + optimistic writes</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.7 — Board view + drag</h3>
+<p class="meta"><b>Create:</b> <code>components/Board.tsx</code> (+<code>@dnd-kit/core @dnd-kit/sortable</code>), TeamBoard route; Playwright <code>e2e/board.spec.ts</code>.<br>
+<b>Produces:</b> columns per state (348px), cards per spec <span class="spec">§5.5</span>; drop → <code>usePatchItem</code> with {stateId, sortOrder: orderBetween(neighbors)}.</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> drag card Todo→In Progress → lands, persists after reload, events row exists (assert via /api/items detail activity kind <code>state_changed</code>). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.7): board + drag</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.8 — Issue detail + peek + activity</h3>
+<p class="meta"><b>Create:</b> <code>routes/IssueDetail.tsx</code>, <code>components/{PropertiesRail,ActivityFeed,CommentComposer,Markdown}.tsx</code> (react-markdown + remark-gfm), peek modal (route state background pattern, 720px, <code>--shadow-modal</code>); Playwright <code>e2e/detail.spec.ts</code>.<br>
+<b>Produces:</b> detail per spec <span class="spec">§5.6</span> — editable title (20px), md description, activity feed interleaving activities+comments (system entries compact/muted; agent narration entries render AgentChip + <code>--agent</code> left rule + pct chip when payload has pct), properties rail rows incl. Delegate picker and read-only Provenance, Links section.</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> <code>space</code> on focused row opens peek with same identifier; <code>enter</code> opens full page; comment via <code>cmd+m</code>+type+<code>cmd+enter</code> appears in feed with author avatar; title edit persists. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.8): issue detail + peek</code>.</p>
+</div>
+
+<div class="task"><h3>Task 2.9 — Keymap engine + command palette + shortcut overlay</h3>
+<p class="meta"><b>Create:</b> <code>lib/keymap.ts</code> (scope stack: global &lt; view &lt; overlay; 1s sequence buffer for <code>g i</code>-style chords; disabled in inputs), <code>components/{CommandPalette,ShortcutOverlay}.tsx</code> (cmdk; groups: context actions, Navigation, Create, Agents, <code>demo:</code> scenarios); unit tests for the engine, Playwright <code>e2e/keyboard.spec.ts</code>.<br>
+<b>Produces:</b> the FULL keymap table from spec <span class="spec">§5.10</span> as data in <code>lib/keymap.ts</code> (one entry per binding, with scope + handler id); palette openable via <code>cmd+k</code>; overlay via <code>?</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing unit tests (engine):</b> sequence <code>g→i</code> within 1s fires <code>nav.inbox</code>, after 1.2s does not; keydown inside input ignored; overlay scope swallows list keys. <b>Failing Playwright:</b> <code>g i</code> → /inbox; <code>c</code> → create dialog; select row → <code>s</code> → status menu → type "done" → enter → row updates; <code>cmd+k</code> → type issue title → enter navigates; <code>?</code> shows categorized overlay with Kbd keycaps. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.9): keymap + palette</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 2 gate:</b> <code>pnpm verify && pnpm e2e</code> green · manual: app is visually Linear-dark (canvas #08090a, sidebar #0f1011, Inter 13px), list/board/detail/peek/palette all keyboard-drivable · WS: two browser windows, change state in one → other updates &lt;5s without reload (this is also asserted by <code>e2e/live.spec.ts</code> two-context test — add it here) · tag <code>phase-2</code>.</div>
+
+<h2 id="phase3">Phase 3 — F1: self-maintaining graph + replay harness</h2>
+<p>Objective: GitHub events flow in (sim), tickets transition themselves, provenance shows everywhere, and the replay CLI drives it deterministically. Spec <span class="spec">§F1, §3.2, §6</span>.</p>
+
+<div class="task"><h3>Task 3.1 — GitHub sim adapter + <code>github.*</code> reducers</h3>
+<p class="meta"><b>Create:</b> <code>packages/adapters/src/types.ts</code> (full <code>Adapters</code> registry types), <code>packages/adapters/src/github/sim.ts</code>, <code>packages/core/src/reducers/github.ts</code>, tests.<br>
+<b>Produces:</b> sim GitHub — in-DB state via the <code>prs</code> table plus sim-side comment/review store in <code>packages/adapters/src/github/sim-store.ts</code> (table-free, in-memory Map + JSON snapshot into <code>/api/demo/state</code>; reset by demo/reset); reducers per spec <span class="spec">§3.2</span>: <code>github.pr.opened|synchronize|merged|closed|review_submitted</code>, <code>github.push</code>. <code>pr.opened</code>: upsert <code>prs</code>, extractRefs(branch+title+body) → create <code>pr</code> links + auto-transition linked items to team's In Review (respect team setting <code>settings.autoAdvance ?? true</code>), activity on each linked item. <code>pr.merged</code>: Done + <code>completed_at</code>, agent stats bump when <code>authorType==='agent'</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> append <code>github.pr.opened</code> fixture (branch <code>PAY-87-rotate-tokens</code>) → prs row, link on PAY-87, PAY-87 state = In Review, activity kind <code>pr_opened</code>; merged fixture → Done; unknown ref → pr stored, no link, no crash. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p3.1): github sim + reducers</code>.</p>
+</div>
+
+<div class="task"><h3>Task 3.2 — Webhook routes + signature verification</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/routes/webhooks.ts</code>, <code>apps/server/src/lib/verify.ts</code>, tests.<br>
+<b>Produces:</b> <code>POST /webhooks/github</code> — verify <code>x-hub-signature-256</code> HMAC (raw body, secret <code>GITHUB_WEBHOOK_SECRET</code>), map <code>x-github-event</code>+action → internal event type, <code>dedupeKey = x-github-delivery</code>, <code>via</code> from <code>x-relay-replay: 1</code> header else live; <code>POST /webhooks/slack</code> — Slack v2 signing (timestamp + body), handle <code>url_verification</code> challenge; <code>POST /webhooks/alerts</code> — shared-secret header <code>x-relay-alert-secret</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> signed PR-opened fixture → 202 + event row; tampered body → 401 + no row; duplicate delivery id → 202 + single row; slack url_verification echoes challenge. <b>Steps 2–4</b> (use <code>fastify.inject</code> with rawBody plugin). <b>Step 5</b> commit <code>feat(p3.2): verified webhook ingestion</code>.</p>
+</div>
+
+<div class="task"><h3>Task 3.3 — Replay CLI + scenario format</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/scripts/replay.ts</code> (bin: <code>pnpm replay &lt;scenario&gt; [--speed=10] [--step] [--base=http://localhost:4000]</code>), <code>fixtures/replays/pr-lifecycle.jsonl</code>, unit test for the signer.<br>
+<b>Produces:</b> line format <code>{"at_ms":0,"endpoint":"/webhooks/github","headers":{"x-github-event":"pull_request","x-github-delivery":"uuid-1"},"body":{…}}</code>; CLI computes GH HMAC / Slack v2 signatures with the dev secrets, adds <code>x-relay-replay: 1</code>, waits <code>at_ms/speed</code> between lines, <code>--step</code> waits for Enter; exits non-zero on any non-2xx.</p>
+<p class="step">[ ] <b>Step 1 — Failing test:</b> signer produces a signature the verify middleware accepts (round-trip against <code>buildApp</code>); replay of pr-lifecycle (opened→synchronize→merged for PAY-87) leaves PAY-87 Done. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p3.3): signed replay harness</code>.</p>
+</div>
+
+<div class="task"><h3>Task 3.4 — Provenance in UI + drift/blocked badges</h3>
+<p class="meta"><b>Modify:</b> <code>IssueRow</code>, <code>ActivityFeed</code>, <code>PropertiesRail</code>; Playwright <code>e2e/provenance.spec.ts</code>.<br>
+<b>Produces:</b> creator provenance on detail (Provenance row: 👤/🤖 + name + via source); every activity entry shows actor badge; rows show delegate AgentChip and <code>blocked</code> chip (<code>--red</code> at 40% bg) when flagged.</p>
+<p class="step">[ ] <b>Step 1 — Failing Playwright:</b> agent-created seeded item shows 🤖 provenance; human-created shows 👤; activity from github source labeled "GitHub". <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p3.4): provenance surfaces</code>.</p>
+</div>
+
+<div class="task"><h3>Task 3.5 — F1 acceptance (live &lt;5s)</h3>
+<p class="meta"><b>Create:</b> Playwright <code>e2e/f1-acceptance.spec.ts</code>.<br>
+<b>Steps:</b> [ ] failing spec: open PAY board in browser; run replay pr-lifecycle (child_process from the test, speed 100); assert PAY-87 card moves to In Review within 5s with zero page interaction, then Done after merge line. [ ] green. [ ] commit <code>test(p3.5): F1 acceptance</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 3 gate:</b> <code>pnpm verify && pnpm e2e</code> green · manual: <code>pnpm replay pr-lifecycle --speed=5</code> while watching the board — statuses move on their own · tag <code>phase-3</code>.</div>
+
+<h2 id="phase4">Phase 4 — F4: MCP server + agent sessions</h2>
+<p>Objective: agents are first-class — keys, scopes, read/write tools, live narration in the UI, and a deterministic demo agent. Spec <span class="spec">§F4</span>.</p>
+
+<div class="task"><h3>Task 4.1 — Agent auth + scopes</h3>
+<p class="meta"><b>Create:</b> <code>packages/mcp/src/auth.ts</code>, tests.<br>
+<b>Produces:</b> <code>authenticateAgent(db, key): Promise&lt;Agent|null&gt;</code> (key format <code>rk_agent_&lt;32hex&gt;</code>, sha256 compare vs <code>agents.api_key_hash</code>, updates <code>last_seen_at</code>); <code>checkScope(agent, {tool, teamKey?, repo?}): void|throws ScopeError</code> — empty scopes arrays mean allow-all for that dimension; disabled agents always rejected.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> good key authenticates; bad/disabled rejected; scope {teams:['PAY']} blocks PLT writes but allows reads (<b>read tools bypass team scope, write tools enforce it</b>); unknown tool name rejected. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p4.1): agent auth + scope envelope</code>.</p>
+</div>
+
+<div class="task"><h3>Task 4.2 — MCP read tools</h3>
+<p class="meta"><b>Create:</b> <code>packages/mcp/src/{server,tools/read}.ts</code>, integration test via SDK <code>Client</code> + <code>InMemoryTransport</code>.<br>
+<b>Produces:</b> <code>createMcpServer(deps: {db, adapters, config})</code>; tools <code>search_work_items, get_work_item, get_project_status, get_my_queue, get_team_dependencies</code> exactly per spec <span class="spec">§F4</span>; <code>get_work_item</code> returns the context capsule: item, state, links, PRs, latest 20 activities, comments, latest handoff resume_state if any, related identifiers.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> client lists the 5 read tools (write tools arrive in 4.3, after which the list is 11); <code>get_work_item({identifier:'PAY-87'})</code> capsule contains linked PR and activities; <code>search_work_items({query:'webhook'})</code> hits seeded items (title ILIKE + trgm). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p4.2): mcp read tools</code>.</p>
+</div>
+
+<div class="task"><h3>Task 4.3 — MCP write tools + <code>mcp.*</code> reducers</h3>
+<p class="meta"><b>Create:</b> <code>packages/mcp/src/tools/write.ts</code>, <code>packages/core/src/reducers/mcp.ts</code>, tests.<br>
+<b>Produces:</b> tools <code>create_ticket, update_progress, raise_dependency, flag_blocker, link_pr, handoff</code> — each validates input (zod), checks scope, then <code>appendEvent(source:'mcp', actorType:'agent', actorId: agent.name, type:'mcp.…')</code>. Reducers: first mcp write with no open session → open <code>agent_sessions</code> row (state active) + <code>mcp.session.started</code> activity; <code>update_progress</code> → activity kind <code>progress_update</code> {note, pct}; <code>flag_blocker</code> → item.blocked=true + attention_item (kind agent_blocker) for assignee (fallback team lead = first user of team); <code>handoff</code> → session state handed_off + activity with {attempted[], ruled_out[], hypothesis, resume_state} + attention_item kind handoff; <code>raise_dependency</code> emits event only (pipeline consumes in phase 8 — until then reducer stores activity kind <code>dependency_requested</code>).</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> each tool round-trips via client: create_ticket returns identifier + provenance agent; update_progress twice → 2 activities ordered; flag_blocker → attention row for assignee; handoff closes session; scope violation surfaces MCP error, no event row. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p4.3): mcp write tools + reducers</code>.</p>
+</div>
+
+<div class="task"><h3>Task 4.4 — Transports: stdio binary + HTTP mount</h3>
+<p class="meta"><b>Create:</b> <code>packages/mcp/bin/relay-mcp.ts</code> (stdio; env <code>RELAY_AGENT_KEY</code>, <code>DATABASE_URL</code>), <code>apps/server/src/routes/mcp-mount.ts</code> (streamable HTTP at <code>/mcp</code>, bearer auth); <code>docs/mcp.md</code> with a Claude Code config snippet; smoke test spawning the binary.<br>
+<b>Steps:</b> [ ] failing test: spawn binary with a seeded dev key, initialize via stdio client, call <code>get_my_queue</code> → 200-shape. [ ] implement (reuse createMcpServer; stdio transport from SDK). [ ] green. [ ] commit <code>feat(p4.4): mcp transports</code>.</p>
+</div>
+
+<div class="task"><h3>Task 4.5 — Agent sessions UI + demo agent script</h3>
+<p class="meta"><b>Create:</b> <code>fixtures/agent-script/run.ts</code> (SDK client over stdio: get_my_queue → pick PAY-91 or arg → session narration: update_progress "reading the webhook retry code" 20% → 1s → update_progress "found the double-ack path" 60% → raise_dependency(PLT, "needs SDK bump for idempotency header") → done), UI: active-session indicator on issue detail (pulsing dot + "claude-payments is working — 60%"), Agents sidebar badge count of active sessions; Playwright <code>e2e/f4-acceptance.spec.ts</code>.<br>
+<b>Steps:</b> [ ] failing Playwright: run agent script against dev server; issue detail shows two 🤖 narration entries + session indicator live &lt;5s, without reload. [ ] implement UI. [ ] green. [ ] commit <code>feat(p4.5): sessions UI + demo agent</code> — F4 acceptance met.</p>
+</div>
+
+<div class="gate"><b>Phase 4 gate:</b> verify+e2e green · manual: configure real Claude Code with <code>docs/mcp.md</code> snippet against dev DB, ask it to pick up a ticket — updates appear with 🤖 badges (record outcome in BUILDLOG; sim path is the tested guarantee) · tag <code>phase-4</code>.</div>
+
+<h2 id="phase5">Phase 5 — F2: Slack → ticket</h2>
+<p>Objective: 🎫 on a thread becomes a confirmed, deduped, provenance-carrying ticket — visible in the sim Slack panel and Triage. Spec <span class="spec">§F2, §5.12, §6</span>.</p>
+
+<div class="task"><h3>Task 5.1 — Slack sim adapter + <code>slack.*</code> reducers + demo state API</h3>
+<p class="meta"><b>Create:</b> <code>packages/adapters/src/slack/sim.ts</code> (channels <code>#payments-eng #platform-eng #checkout-eng #incidents</code>; thread store seeded from <code>fixtures/seed/slack-threads.json</code>; postMessage appends bot msgs), <code>packages/core/src/reducers/slack.ts</code> (<code>slack.message</code> → store context row in events only + touched none; <code>slack.reaction_added</code> → no-op reducer, pipeline trigger), <code>GET /api/demo/state</code> returning sim slack channels + sim github store; tests.<br>
+<b>Steps:</b> [ ] failing tests: postMessage appends to channel + returns ts; fetchThread returns seeded bug thread (5 messages); demo/state exposes both sims. [ ] implement. [ ] green. [ ] commit <code>feat(p5.1): slack sim + demo state</code>.</p>
+</div>
+
+<div class="task"><h3>Task 5.2 — LLM port: fixture provider + Anthropic provider</h3>
+<p class="meta"><b>Create:</b> <code>packages/shared/src/llm.ts</code> (all seven zod output schemas from the registry), <code>packages/adapters/src/llm/{fixture,anthropic}.ts</code>, <code>fixtures/llm/draft_ticket/{default.json, &lt;hash&gt;.json}</code>, tests.<br>
+<b>Produces:</b> fixture provider: key = sha256(canonical-json(input)).hex.slice(0,16); lookup <code>fixtures/llm/&lt;callsite&gt;/&lt;key&gt;.json</code> else <code>default.json</code> (must exist for every callsite — enforced by test); anthropic provider: messages API with a single tool forcing the JSON schema (tool_choice required), zod-parse response, 2 retries on parse failure then throw <code>LLMParseError</code> (pipelines catch → needs_human path). Model from config <code>llmModel</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> fixture provider exact-key hit ≠ default; missing callsite dir throws at startup validation <code>validateLlmFixtures()</code>; anthropic provider (mocked SDK) retries then throws LLMParseError on junk. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p5.2): llm port, fixtures, anthropic</code>.</p>
+</div>
+
+<div class="task"><h3>Task 5.3 — Draft pipeline (🎫 → draft → dup check → slack post)</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/bus.ts</code> (registry <code>onEvent</code> + <code>startBus</code> per the interface registry), <code>apps/server/src/pipelines/draft.ts</code>, <code>packages/adapters/src/embeddings/trgm.ts</code>, <code>packages/core/src/reducers/pipeline.ts</code> (start: <code>pipeline.draft.created</code> reducer → drafts row + attention kind draft_confirm for suggested team's lead), tests.<br>
+<b>Produces:</b> flow: <code>slack.reaction_added</code>(🎫) → fetchThread → <code>clarify</code> (if <code>needed</code> and &lt; 2 questions asked → post question to thread, stop; answers arrive as slack.message → re-trigger on next 🎫 or timeout is out of scope) → <code>draftTicket</code> → <code>embeddings.similarItems(title+description, threshold 0.55)</code> → if hit: post "possible duplicate of &lt;identifier&gt;" with <b>Link to existing / Create anyway</b> buttons; else post draft blocks (title, description, priority, team, <b>Confirm / Edit / Discard</b>) → <code>appendEvent(pipeline.draft.created)</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing integration test:</b> seed thread + 🎫 event → drafts row status pending with teamKey PAY, sim slack thread got bot post with 3 buttons; near-duplicate seeded item → duplicate path taken (bot text contains identifier). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p5.3): draft pipeline + dedup</code>.</p>
+</div>
+
+<div class="task"><h3>Task 5.4 — Confirm / edit / discard / link</h3>
+<p class="meta"><b>Create:</b> slack.interactive handling in webhooks route → <code>ui.draft.confirmed|discarded|linked</code> events; reducers: confirm → work_item (state Triage, source {kind:'slack_thread',channel,ts}, thread link, provenance created_by_type='human' created_by=confirmer, but description notes drafted-by-bot) + resolve attention + bot thread reply "Created PAY-91"; REST equivalents <code>POST /api/drafts/:id/confirm|discard|link</code>; <b>Edit</b> action: Slack Edit button and Triage row Edit both deep-link to the draft row in Triage where fields are editable — <code>PATCH /api/drafts/:id {proposed}</code> → <code>ui.draft.edited</code> event → reducer updates <code>drafts.proposed</code>; confirm then uses the edited values; tests.<br>
+<b>Steps:</b> [ ] failing tests: confirm creates item w/ thread link + draft status confirmed + attention resolved; discard leaves no item; link attaches existing identifier + no new item; edit then confirm creates item with edited title. [ ] implement. [ ] green. [ ] commit <code>feat(p5.4): draft lifecycle</code>.</p>
+</div>
+
+<div class="task"><h3>Task 5.5 — Triage view + Demo panel v1 + scenario</h3>
+<p class="meta"><b>Create:</b> Triage route (triage-category items + pending draft rows w/ inline Confirm/Edit/Discard per spec <span class="spec">§5.4</span>); <code>routes/Demo.tsx</code> — scenario rail (list steps, Fire, auto-play with delays, Reset) + <b>Slack simulator tab</b> (light Slack-ish styling per spec <span class="spec">§5.12</span>: channel list, messages, 🎫 button per message that POSTs the real reaction webhook, bot posts with working buttons that POST slack.interactive), <code>POST /api/demo/replay {scenario, step}</code> + <code>POST /api/demo/reset</code> (truncate + reseed); <code>fixtures/replays/slack-bug.jsonl</code>; palette gains the <code>demo:</code> group here (entries per scenario, firing <code>/api/demo/replay</code>); Playwright <code>e2e/f2-acceptance.spec.ts</code>.<br>
+<b>Steps:</b> [ ] failing Playwright: open /demo → fire slack-bug steps → in Slack tab press 🎫 → draft card appears in thread → press Confirm → toast; navigate to Triage → PAY item with thread link exists (&lt;30s total). [ ] implement. [ ] green. [ ] commit <code>feat(p5.5): triage + demo panel v1</code> — F2 acceptance met.</p>
+</div>
+
+<div class="gate"><b>Phase 5 gate:</b> verify+e2e green · manual /demo run of slack-bug end-to-end · tag <code>phase-5</code>.</div>
+
+<h2 id="phase6">Phase 6 — F3: risk-tiered PR decomposition ⭐</h2>
+<p>Objective: the monster PR decomposes into risk units; ≥80% auto-cleared; auth unit → human; drift warning fires; one upserted GitHub comment. Spec <span class="spec">§F3, §2.3</span>.</p>
+
+<div class="task"><h3>Task 6.1 — Risk policy: format, loader, bucketing (pure)</h3>
+<p class="meta"><b>Create:</b> <code>policy/risk.yaml</code>, <code>packages/core/src/policy.ts</code> (+<code>picomatch</code>, <code>yaml</code>), table-driven unit tests.<br>
+<b>Produces:</b> yaml shape:</p>
+<pre><code>buckets:
+  - { name: lockfiles,  globs: ['**/pnpm-lock.yaml','**/package-lock.json','**/*.lock'], verdict: auto_cleared }
+  - { name: generated,  globs: ['**/generated/**','**/*_gen.*','**/*.pb.go','**/__snapshots__/**'], verdict: auto_cleared }
+  - { name: migrations, globs: ['**/migrations/**'], verdict: needs_human }
+  - { name: tests,      globs: ['**/*_test.*','**/*.test.*','**/tests/**'] }
+  - { name: docs,       globs: ['**/*.md'] }
+needs_human_globs: ['**/auth/**','**/authz/**','**/payments/**','**/token*']
+incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
+</code></pre>
+<p><code>bucketFiles</code> assigns each file to the first matching bucket, rest → LLM; <code>applyPolicy</code>: bucket verdict wins; any file matching needs_human/incident globs → needs_human; else risk high → needs_human, medium/low → agent_review. <b>Unknown anything → needs_human.</b> Loader watches file mtime (hot reload in server).</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> ~12 table cases covering each rule incl. precedence (auth file inside generated dir → needs_human) and empty policy → all needs_human. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p6.1): risk policy engine</code>.</p>
+</div>
+
+<div class="task"><h3>Task 6.2 — Monster PR fixture + LLM fixtures</h3>
+<p class="meta"><b>Create:</b> <code>fixtures/seed/monster-pr/generate.ts</code> (deterministic: writes <code>fixtures/replays/monster-pr.jsonl</code> containing pr.opened for repo <code>razorpay/pg-router</code>, branch <code>PAY-87-rotate-tokens</code>, ~2,020 changed lines: <code>internal/auth/token_validator.go</code> +45/−12 with realistic patch, <code>sdk/generated/*.ts</code> ×6 ≈ +1,700, <code>pnpm-lock.yaml</code> +180, <code>internal/auth/token_validator_test.go</code> +60, plus <code>internal/webhooks/retry.go</code> +23 — the drift bait); <code>fixtures/llm/{decompose_diff,review_unit,drift_check}/default.json</code> + keyed outputs for this PR (decompose: units "Token validation rotation" [auth files, high], "Webhook retry tweak" [retry.go, medium]; drift: inScope false, warnings ["PR also modifies webhook retry logic — not in PAY-87"]).<br>
+<b>Steps:</b> [ ] failing test: generator emits stable jsonl (hash-stable across runs); line counts match the ≥80% auto-clearable ratio. [ ] implement. [ ] green. [ ] commit <code>feat(p6.2): monster PR + llm fixtures</code>.</p>
+</div>
+
+<div class="task"><h3>Task 6.3 — F3 pipeline orchestration</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/review.ts</code>, reducer for <code>pipeline.review.completed</code> (review_units rows + attention needs_human → reviewer resolution: owner team of the unit's paths via teams.yaml else linked item's team lead) in <code>reducers/pipeline.ts</code>; integration test.<br>
+<b>Produces:</b> on <code>github.pr.opened|synchronize</code>: immediately <code>upsertComment(repo, n, '&lt;!-- relay:analysis --&gt;', 'Analyzing…')</code> → bucketFiles → decomposeDiff(rest) → applyPolicy per unit → reviewUnit() findings for agent_review units → driftCheck vs linked ticket → compose ONE markdown comment (units table: Unit | Files | Risk | Verdict | Reasoning; drift warnings section; findings collapsed per unit) → upsertComment final → <code>appendEvent(pipeline.review.completed, payload: {prRef, units[…verdicts], drift})</code>. LLMParseError anywhere → remaining units needs_human, comment says "analysis degraded — routed to human review". Synchronize re-runs replace units for that PR (delete+insert in reducer) and re-upsert the same comment.</p>
+<p class="step">[ ] <b>Step 1 — Failing integration test (the F3 acceptance):</b> replay monster-pr → assert: auto-cleared lines / total ≥ 0.8; exactly one needs_human unit containing token_validator.go routed to a PAY reviewer's attention; drift warning matches fixture text; sim comment store holds ONE comment (replay synchronize → still one, updated); LLM failure injection (fixture dir hidden) → all units needs_human, no auto_cleared. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p6.3): decomposition pipeline</code>.</p>
+</div>
+
+<div class="task"><h3>Task 6.4 — GitHub simulator tab + units UI</h3>
+<p class="meta"><b>Create:</b> Demo panel <b>GitHub tab</b> (PR page: title, branch chips, ±stats, file list, Relay comment rendered via react-markdown, review status timeline); issue detail <b>Review units</b> section (units table w/ risk + verdict chips, findings expand); drift badge on IssueRow when latest review has warnings; Playwright <code>e2e/f3-ui.spec.ts</code>.<br>
+<b>Steps:</b> [ ] failing Playwright: fire monster-pr from /demo → GitHub tab shows comment with units table &lt;20s; PAY-87 detail shows units + drift badge on row. [ ] implement. [ ] green. [ ] commit <code>feat(p6.4): decomposition surfaces</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 6 gate:</b> verify+e2e green · manual: tweak <code>policy/risk.yaml</code> (move tests bucket to auto_cleared) + re-fire synchronize → verdicts change without restart (hot reload) · tag <code>phase-6</code>.</div>
+
+<h2 id="phase7">Phase 7 — F5: the Attention Queue (Inbox)</h2>
+<p>Objective: one ranked queue of decisions; resolving a card updates all downstream state. Spec <span class="spec">§F5, §5.9</span>.</p>
+
+<div class="task"><h3>Task 7.1 — Ranking + inbox API</h3>
+<p class="meta"><b>Create:</b> <code>packages/core/src/ranking.ts</code> (pure, exact spec formula), <code>GET /api/inbox</code> (pending attention for current user, score computed at read time so staleness moves), <code>POST /api/attention/:id/resolve|dismiss|reopen</code> → <code>ui.attention.*</code> events + reducers; tests.<br>
+<b>Produces:</b> registry signature <code>attentionScore</code>; kind weights: review_unit high 3.0 / medium 2.5, incident_triage 3.0, agent_blocker 2.5, handoff 2.0, dependency_request 1.5, draft_confirm 1.0; staleness <code>1+min(hoursWaiting/24,2)</code>; blastRadius <code>1+min(affectedFiles/20+affectedTeams,2)</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> pure formula table (6 cases with hand-computed scores, e.g. review_unit high, 12h old, 30 files 2 teams → 3.0×1.5×3.0=13.5 — verify arithmetic when writing the table); API orders by score desc; resolve flips status + emits event; reopen restores. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p7.1): attention ranking + api</code>.</p>
+</div>
+
+<div class="task"><h3>Task 7.2 — Inbox UI: two-pane + decision cards</h3>
+<p class="meta"><b>Create:</b> <code>routes/Inbox.tsx</code>, <code>components/DecisionCard.tsx</code> (variant per kind: review_unit → unit name, risk chip, files, diff stat, reasoning, findings; draft_confirm → proposal + thread excerpt + dup warning; agent_blocker → reason + item; handoff → attempted/ruled_out/hypothesis/resume-state; dependency_request → both sides + paths; incident_triage → summary + severity), score-breakdown footer ("risk 3.0 × staleness 1.4 × blast 2.1"), sidebar Inbox badge count (live via WS <code>['inbox']</code> invalidation); Playwright <code>e2e/inbox.spec.ts</code>.<br>
+<b>Steps:</b> [ ] failing Playwright: seeded attention items render ranked; card bodies match kind; badge shows count and decrements on resolve. [ ] implement. [ ] green. [ ] commit <code>feat(p7.2): inbox + decision cards</code>.</p>
+</div>
+
+<div class="task"><h3>Task 7.3 — Card actions wired end-to-end + undo</h3>
+<p class="meta"><b>Create:</b> action handlers: review_unit <b>Approve</b> → <code>ui.review_unit.approved</code> → reducer sets unit approved + resolves attention + side-effect <code>github.submitReview('approve')</code>; <b>Request changes</b> analogous; draft Confirm/Discard reuse 5.4 routes; blocker <b>Unblock</b> → <code>ui.item.updated</code> {blocked:false} + resolve; handoff <b>Reassign to me</b> → <code>ui.item.assigned</code> + resolve; undo toast (8s) fires <code>/reopen</code>; tests.<br>
+<b>Steps:</b> [ ] failing integration: approve → sim GH review recorded + unit approved + attention resolved (one event chain, idempotent on double-click via dedupeKey <code>attention:&lt;id&gt;:resolve</code>); undo restores pending + does NOT retract the GH review (assert + document in card copy "review already sent"). [ ] failing Playwright: approve auth unit from card → GitHub tab shows approval; PAY-87 advances on next merge replay. [ ] implement. [ ] green. [ ] commit <code>feat(p7.3): decision actions + undo</code> — F5 acceptance met.</p>
+</div>
+
+<div class="task"><h3>Task 7.4 — Inbox keyboard + zero state</h3>
+<p class="meta"><b>Create:</b> inbox scope bindings (<code>j/k</code> or ↑↓ navigate, <code>enter</code> expand, <code>1/2</code> primary/secondary action, <code>e</code> dismiss, <code>u</code> undo), zero state ("All clear. Relay is watching."); Playwright keyboard-only resolution test.<br>
+<b>Steps:</b> [ ] failing Playwright: resolve two cards without mouse. [ ] implement. [ ] green. [ ] commit <code>feat(p7.4): inbox keyboard</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 7 gate:</b> verify+e2e green · manual: full loop — replay monster-pr, open Inbox as the routed reviewer, approve from card, watch GitHub tab · tag <code>phase-7</code>.</div>
+
+<h2 id="phase8">Phase 8 — F6: dependency inference</h2>
+<p>Objective: cross-team touches become dependency tickets with pings, links, and a visible graph. Spec <span class="spec">§F6, §5.7</span>.</p>
+
+<div class="task"><h3>Task 8.1 — Ownership resolution (pure)</h3>
+<p class="meta"><b>Create:</b> <code>policy/teams.yaml</code> (PAY: <code>internal/payments/** internal/auth/**</code> → #payments-eng; PLT: <code>sdk/** internal/platform/**</code> → #platform-eng; CHK: <code>checkout/**</code> → #checkout-eng), <code>packages/core/src/ownership.ts</code> — <code>resolveOwners(paths: string[]): {teamKey: string; paths: string[]}[]</code>; unit tests.<br>
+<b>Steps:</b> [ ] failing tests: multi-team file sets split correctly; unowned paths → []. [ ] implement (picomatch, first-match). [ ] green. [ ] commit <code>feat(p8.1): ownership resolution</code>.</p>
+</div>
+
+<div class="task"><h3>Task 8.2 — Inference pipeline + accept/decline</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/dependency.ts</code> + <code>pipeline.dependency.created</code> reducer + interactive handling.<br>
+<b>Produces:</b> triggers: (a) <code>mcp.dependency.raised</code>, (b) <code>github.pr.opened|synchronize</code> whose files touch a foreign team's paths (foreign = ≠ linked item's team). Effect: create <code>type=dependency</code> item in owning team (title "Dependency: &lt;source identifier&gt; needs &lt;team&gt;", description = reason/paths, state Triage) + symmetric blocks/blocked_by links + attention (kind dependency_request) for owning team lead + slack ping to owning channel with <b>Accept / Decline</b>. Accept → state Todo + assignee = accepter; Decline → Canceled + comment + source item unblocked + bot reply. Dedupe: one dependency item per (source item, owning team) — dedupeKey <code>dep:&lt;sourceId&gt;:&lt;teamKey&gt;</code>.<br>
+<b>Steps:</b> [ ] failing integration: agent raise_dependency(PLT) → PLT dependency item + PAY item blocked_by + sim slack ping in #platform-eng; PR touching sdk/** same outcome; accept flow → Todo+assignee; re-trigger → no duplicate. [ ] implement. [ ] green. [ ] commit <code>feat(p8.2): dependency inference</code> — F6 acceptance met.</p>
+</div>
+
+<div class="task"><h3>Task 8.3 — Project page + dependency graph</h3>
+<p class="meta"><b>Create:</b> <code>routes/ProjectPage.tsx</code>, <code>components/DependencyGraph.tsx</code> (<code>@dagrejs/dagre</code> layout → SVG nodes = items (state dot + identifier), edges = blocks arrows, cross-team edges labeled, blocked chains tinted <code>--red</code>/40%; click → peek), computed header (progress %, counts by state, health: at_risk if any blocked else on_track, active agents row from open sessions), <code>GET /api/projects/:id</code> returns {project, stats, nodes, edges}; Playwright.<br>
+<b>Steps:</b> [ ] failing Playwright: seeded "UPI Autopay" project shows progress bar + graph with ≥1 cross-team edge; clicking node opens peek. [ ] implement. [ ] green. [ ] commit <code>feat(p8.3): project graph</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 8 gate:</b> verify+e2e green · tag <code>phase-8</code>.</div>
+
+<h2 id="phase9">Phase 9 — F7 standup + F8 on-call + full demo scenario</h2>
+<p>Objective: the event log narrates itself; alerts become triaged incidents; the complete 5-step demo runs from /demo. Spec <span class="spec">§F7, §F8, §8</span>.</p>
+
+<div class="task"><h3>Task 9.1 — Standup pipeline + cron + Reports UI</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/standup.ts</code>, <code>apps/server/src/cron.ts</code> (node-cron, <code>RELAY_STANDUP_CRON</code>, tz Asia/Kolkata), <code>POST /api/standups/generate</code>, palette command "Generate my standup" + result modal with <b>Post to Slack</b>, <code>routes/Reports.tsx</code> (digest list per team/date); <code>fixtures/llm/standup_digest/</code> incl. a demo-flow-keyed fixture narrating the exact demo events; reducer <code>pipeline.standup.generated</code>.<br>
+<b>Produces:</b> window = events since last standup for the team (or 24h); input to LLM = compacted event list (type, actor, item identifier, title); output markdown sections: Shipped / Moved / Blocked / Agents.<br>
+<b>Steps:</b> [ ] failing integration: after replaying pr-lifecycle, generate for PAY → standups row; markdown mentions PAY-87 and the agent actor; cron registration test (fake timers → handler fires). [ ] implement. [ ] green. [ ] commit <code>feat(p9.1): auto-standup</code> — F7 acceptance asserted fully in 9.4.</p>
+</div>
+
+<div class="task"><h3>Task 9.2 — Alerts → incident triage</h3>
+<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/incident.ts</code>, <code>pipeline.incident.triaged</code> reducer, <code>fixtures/replays/incident.jsonl</code> (alert.fired: service <code>pg-router</code>, sev2, "5xx spike on /v1/payments") + <code>#incidents</code> keyword path (message matching /\b(sev[123]|incident|outage)\b/i in #incidents).<br>
+<b>Produces:</b> incident work item (type incident, priority Urgent, state Triage, team = service owner via teams.yaml service map — add <code>services:</code> section mapping service→team), attach last 3 deploys for the service (seeded <code>deploys</code>), trgm-search past incidents (seeded) → related links, LLM <code>triageIncident</code> summary activity, assignee = team's <code>is_oncall</code> user, attention kind incident_triage.<br>
+<b>Steps:</b> [ ] failing integration: replay incident.jsonl → incident item with 3 deploys in activity payload, ≥1 related past incident link, on-call assignee, attention present; #incidents keyword message → same pipeline. [ ] implement. [ ] green. [ ] commit <code>feat(p9.2): on-call incidents</code> — F8 acceptance met.</p>
+</div>
+
+<div class="task"><h3>Task 9.3 — Incident UI touches</h3>
+<p class="meta"><b>Create:</b> incident type icon (triangle) in StateIcon-adjacent slot on rows, urgent styling already via PriorityIcon, triage capsule render in ActivityFeed (summary, suspected cause, deploys list, related incidents), incidents also listed in team Triage.<br>
+<b>Steps:</b> [ ] failing Playwright: incident item renders capsule + urgent icon. [ ] implement. [ ] green. [ ] commit <code>feat(p9.3): incident surfaces</code>.</p>
+</div>
+
+<div class="task"><h3>Task 9.4 — Assemble <code>demo-flow.jsonl</code> + full-demo E2E</h3>
+<p class="meta"><b>Create:</b> <code>fixtures/replays/demo-flow.jsonl</code> (5 acts per spec <span class="spec">§8</span>: slack-bug lines → agent-script trigger marker line <code>{"exec":"agent-script","item":"PAY-91"}</code> (replay CLI spawns it) → monster-pr lines → merge line → standup generate line <code>{"endpoint":"/api/standups/generate",…}</code>), demo panel scenario list final (5 acts with narration captions), Playwright <code>e2e/demo-flow.spec.ts</code> asserting every §8 checkpoint (ticket created; agent narration live; ≥80% cleared + drift + inbox card; approve → review + Done; standup digest mentions all of it).<br>
+<b>Steps:</b> [ ] failing E2E. [ ] implement glue. [ ] green. [ ] commit <code>feat(p9.4): full demo flow</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 9 gate:</b> verify+e2e green incl. demo-flow · manual: run /demo auto-play start-to-finish once, watch all five acts land · tag <code>phase-9</code>.</div>
+
+<h2 id="phase10">Phase 10 — F9: trust & capability ledger</h2>
+<p>Objective: agent stats accumulate from real signals; Agents pages tell the "what AI can/can't do here" story. Spec <span class="spec">§F9, §5.8</span>.</p>
+
+<div class="task"><h3>Task 10.1 — Capability events + trust score</h3>
+<p class="meta"><b>Create:</b> <code>packages/core/src/trust.ts</code> (pure, spec §F9 formula with handoff_rate defined as <code>handoffs/max(sessions,1)</code>: <code>50 + 35·(merged−reverted)/max(merged,1) + 15·(accepted−overrides)/max(accepted+overrides,1) − 5·(handoffs/max(sessions,1))</code>, clamp 0–100), capability hooks in existing reducers: pr.merged by agent → signal merged (category from labels: <code>ai-generated</code>+path heuristic → codegen default); revert detection (pr title starts <code>Revert "</code> and body references merged PR) → reverted against original author-agent; review_submitted approve on agent unit findings → accepted; human Request-changes on agent-cleared unit or human override of verdict → override; handoff → handoff. Seed history per <span class="spec">§8</span>. Recompute <code>agents.trust_score/stats</code> in these reducers; tests.<br>
+<b>Steps:</b> [ ] failing tests: pure formula cases (all-good agent → &gt;80; revert-heavy → &lt;40); revert event decrements correct agent; rebuild reproduces identical scores. [ ] implement. [ ] green. [ ] commit <code>feat(p10.1): trust ledger</code>.</p>
+</div>
+
+<div class="task"><h3>Task 10.2 — Agents directory + profile UI</h3>
+<p class="meta"><b>Create:</b> <code>routes/{Agents,AgentProfile}.tsx</code> per spec <span class="spec">§5.8</span>: directory rows (diamond avatar, status dot from open sessions, trust score mono colored ≥70/#40–69/&lt;40, stats chips, last seen); profile (score + inline-SVG sparkline of score history events, scope chips, sessions timeline, capability table with verdicts reliable ≥80% accepted / needs supervision 50–79% / not yet &lt;50%, override log); Playwright.<br>
+<b>Steps:</b> [ ] failing Playwright: seeded claude-payments profile shows score, ≥3 capability rows with verdict chips, sessions list. [ ] implement. [ ] green. [ ] commit <code>feat(p10.2): agents pages</code>.</p>
+</div>
+
+<div class="task"><h3>Task 10.3 — Roadmap copy + F9 snapshot</h3>
+<p class="meta"><b>Create:</b> roadmap card on Agents page ("Trust-gated auto-merge lane — coming", "Shadow-mode onboarding — coming") exactly as spec F9 roadmap; Playwright snapshot of the page for the demo.<br>
+<b>Steps:</b> [ ] test render → [ ] implement → [ ] green → [ ] commit <code>feat(p10.3): ledger roadmap</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 10 gate:</b> verify+e2e green · tag <code>phase-10</code>.</div>
+
+<h2 id="phase11">Phase 11 — Ship: real adapters, Tauri, goldens, runbook</h2>
+<p>Objective: real-ready proven with mocked-network tests, desktop wrap, visual goldens, docs. Spec <span class="spec">§6, §9, §10</span>.</p>
+
+<div class="task"><h3>Task 11.1 — Real GitHub adapter</h3>
+<p class="meta"><b>Create:</b> <code>packages/adapters/src/github/real.ts</code> (octokit App auth: appId/privateKey/installationId from env; getPR + paginated files; upsertComment finds by marker string; submitReview), nock-mocked tests; selected when <code>GITHUB_MODE=real</code>.<br>
+<b>Steps:</b> [ ] failing nock tests: comment created-then-updated (marker match); files pagination &gt;100; review submit body. [ ] implement. [ ] green. [ ] commit <code>feat(p11.1): real github adapter</code>.</p>
+</div>
+
+<div class="task"><h3>Task 11.2 — Real Slack + real Anthropic + setup docs</h3>
+<p class="meta"><b>Create:</b> <code>packages/adapters/src/slack/real.ts</code> (Web API postMessage/conversations.replies via fetch, bot token), nock tests; finalize anthropic provider (already built 5.2 — add live-flagged smoke test skipped unless <code>ANTHROPIC_API_KEY</code> set); <code>docs/real-integrations.md</code>: GitHub App manifest (webhook URL, permissions: PRs read/write, contents read; events: pull_request, push, pull_request_review), Slack app manifest (bot scopes: chat:write, reactions:read, channels:history; events: message.channels, reaction_added; interactivity URL), cloudflared tunnel quickstart, env table.<br>
+<b>Steps:</b> [ ] failing nock tests → [ ] implement → [ ] green → [ ] commit <code>feat(p11.2): real slack + anthropic + docs</code>.</p>
+</div>
+
+<div class="task"><h3>Task 11.3 — Tauri desktop wrap</h3>
+<p class="meta"><b>Create:</b> <code>apps/desktop</code> (Tauri 2): window 1280×800 min 1024×640, macOS <code>titleBarStyle: Overlay</code> + traffic-light inset matching sidebar (web adds 12px top padding when <code>window.__TAURI__</code>), loads built web bundle (embedded static, API base configurable at first-run screen defaulting http://localhost:4000), app icon (simple R mark, <code>tauri icon</code> pipeline), <code>pnpm --filter @relay/desktop build</code> produces a .app/dmg.<br>
+<b>Steps:</b> [ ] failing check: <code>tauri build</code> completes + smoke script launches binary and hits /healthz through it (webdriver optional — a build-success + manual gate is acceptable; record in BUILDLOG). [ ] implement. [ ] green build. [ ] commit <code>feat(p11.3): tauri desktop</code>.</p>
+</div>
+
+<div class="task"><h3>Task 11.4 — Visual-regression goldens + demo runbook</h3>
+<p class="meta"><b>Create:</b> <code>e2e/visual.spec.ts</code> — full-page screenshots at 1440×900 of: team issue list, board, issue detail, Inbox with cards, palette open, Agents profile → committed goldens under <code>e2e/__screenshots__/</code> with <code>maxDiffPixelRatio: 0.01</code>; <code>docs/demo-runbook.md</code> — the 4-minute script: per act, what to click in /demo, what to say, which view to have open, reset procedure, contingency (re-run act via step mode).<br>
+<b>Steps:</b> [ ] failing (no goldens) → [ ] capture + eyeball each against spec §5 values (checklist in test file comments: canvas color, row height 40px, mono identifiers, diamond agent avatars) → [ ] green → [ ] commit <code>feat(p11.4): goldens + runbook</code>.</p>
+</div>
+
+<div class="task"><h3>Task 11.5 — Final gate + release</h3>
+<p class="meta"><b>Modify:</b> README (quickstart: <code>pnpm i && pnpm db:up && pnpm seed && pnpm dev</code> → open :5173, /demo; MCP hookup; desktop build), CI workflow (<code>.github/workflows/ci.yml</code>: verify + e2e on PG service container).<br>
+<b>Steps:</b> [ ] run: fresh-clone simulation — commit all work first, then <code>git clean -xfd -e .env</code> → <code>pnpm i && pnpm db:up && pnpm seed && pnpm verify && pnpm e2e</code> all green + <code>pnpm rebuild</code> deterministic. [ ] fix anything found. [ ] tag <code>v0.1.0</code>. [ ] commit <code>chore(p11.5): release v0.1.0</code>.</p>
+</div>
+
+<div class="gate"><b>Phase 11 gate = ship:</b> everything green from a fresh clone with zero credentials; demo runbook rehearsable end-to-end; BUILDLOG complete · tag <code>phase-11</code> + <code>v0.1.0</code>.</div>
+
+<h2 id="coverage">Spec coverage matrix</h2>
+<table>
+<tr><th>Spec section</th><th>Tasks</th></tr>
+<tr><td>§2 architecture/invariant</td><td>0.1–0.3, 1.1–1.2, 1.6, 2.2</td></tr>
+<tr><td>§3 domain model + event catalog</td><td>1.1, 1.3–1.5, 3.1, 4.3, 5.1, 5.3–5.4, 6.3, 7.1, 8.2, 9.1–9.2, 10.1</td></tr>
+<tr><td>F1</td><td>3.1–3.5</td></tr>
+<tr><td>F2 (+negotiating P1)</td><td>5.1–5.5 (clarify in 5.3)</td></tr>
+<tr><td>F3</td><td>6.1–6.4</td></tr>
+<tr><td>F4</td><td>4.1–4.5</td></tr>
+<tr><td>F5</td><td>7.1–7.4</td></tr>
+<tr><td>F6</td><td>8.1–8.3</td></tr>
+<tr><td>F7</td><td>9.1, 9.4</td></tr>
+<tr><td>F8</td><td>9.2–9.3</td></tr>
+<tr><td>F9</td><td>10.1–10.3</td></tr>
+<tr><td>§5 Linear UI (tokens→keymap)</td><td>0.4, 2.3–2.9, 3.4, 5.5, 6.4, 7.2, 7.4, 8.3, 9.3, 10.2, 11.4</td></tr>
+<tr><td>§5.12 demo panel</td><td>5.5, 6.4, 9.4</td></tr>
+<tr><td>§6 adapters/sim/replay</td><td>3.1–3.3, 5.1–5.2, 11.1–11.2</td></tr>
+<tr><td>§7 security</td><td>3.2, 4.1, 5.2 (fail-safe), 6.1 (conservative)</td></tr>
+<tr><td>§8 seed + demo</td><td>1.6, 6.2, 9.4, 11.4</td></tr>
+<tr><td>§9 testing</td><td>every task; determinism 1.6; visual 11.4; E2E 3.5, 5.5, 7.3, 9.4</td></tr>
+<tr><td>§10 desktop</td><td>11.3</td></tr>
+</table>
+
+<h2 id="risks">Known risks & standing decisions</h2>
+<ul>
+<li><b>Playwright flake on live-update tests:</b> use expect.poll with 5s budgets, never fixed sleeps.</li>
+<li><b>Fixture drift:</b> LLM fixture defaults must stay schema-valid — <code>validateLlmFixtures()</code> runs in CI (5.2).</li>
+<li><b>Undo semantics:</b> external side-effects (GH review, Slack posts) are not retracted by undo; cards say so (7.3).</li>
+<li><b>Clarify loop (F2 P1):</b> bounded at 2 questions; no timeout machinery — a thread that never answers simply never drafts. Recorded as accepted scope.</li>
+<li><b>Berkeley Mono:</b> replaced by JetBrains Mono (license). Recorded in spec §5.2.</li>
+</ul>
+
+</body>
+</html>

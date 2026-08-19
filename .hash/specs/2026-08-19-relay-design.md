@@ -122,7 +122,8 @@ events            id uuid pk · seq bigserial uq · source enum(github|slack|mcp
                   · payload jsonb · dedupe_key text uq? · via enum(live|replay) · created_at
 
 users             id · handle uq · name · avatar_color · team_id? · is_oncall bool
-teams             id · key uq (e.g. PAY) · name · color · icon · slack_channel · next_issue_number int
+teams             id · key uq (e.g. PAY) · name · color · icon · slack_channel · lead_user_id?
+                  · next_issue_number int
 workflow_states   id · team_id · name · category enum(triage|backlog|unstarted|started|completed|canceled)
                   · color · position
 projects          id · name · description · lead_user_id? · status enum(backlog|planned|in_progress|
@@ -470,7 +471,7 @@ Each port in `packages/adapters` has a `sim` and a `real` implementation selecte
 
 ## 8. Seed data & demo scenario
 
-Seed (`pnpm seed`, idempotent): workspace **Razorpay**; teams **PAY** (Payments, `#payments-eng`), **PLT** (Platform, `#platform-eng`), **CHK** (Checkout, `#checkout-eng`) with owned paths in `teams.yaml`; users Rishav, Ridham, Shikhar, Kousik + 4 more (one on-call); agents `claude-payments`, `claude-platform`, `oncall-bot` (+ seeded trust history for F9); 3 projects ("Webhook Reliability", "UPI Autopay", "Agent Rollout"); ~45 issues distributed across states/priorities/labels (`bug`, `feature`, `debt`, `ai-generated`); deploys fixtures; past-incident fixtures; the **monster PR** fixture (repo `razorpay/pg-router`: 1 real change in `internal/auth/token_validator.go` + ~1,900 generated/lockfile lines, branch `PAY-87-rotate-tokens`); Slack bug-thread fixture.
+Seed (`pnpm seed`, idempotent): workspace **Razorpay**; teams **PAY** (Payments, `#payments-eng`), **PLT** (Platform, `#platform-eng`), **CHK** (Checkout, `#checkout-eng`) each with a lead user and owned paths in `teams.yaml`; users Rishav, Ridham, Shikhar, Kousik + 4 more (one on-call); agents `claude-payments`, `claude-platform`, `oncall-bot` (+ seeded trust history for F9); 3 projects ("Webhook Reliability", "UPI Autopay", "Agent Rollout"); ~45 issues distributed across states/priorities/labels (`bug`, `feature`, `debt`, `ai-generated`); deploys fixtures; past-incident fixtures; the **monster PR** fixture (repo `razorpay/pg-router`: 1 real change in `internal/auth/token_validator.go` + ~1,900 generated/lockfile lines, branch `PAY-87-rotate-tokens`); Slack bug-thread fixture.
 
 **Demo flow scenario** (`demo-flow.jsonl` — must reproduce the doc's 4-minute script):
 1. Bug thread appears in sim `#payments-eng` → 🎫 → draft card → Confirm → ticket PAY-91 in Triage (F2).
