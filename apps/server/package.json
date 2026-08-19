@@ -4,10 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "replay": "tsx scripts/replay.ts",
+    "reset": "tsx scripts/reset.ts"
   },
   "dependencies": {
     "fastify": "5.2.0",
+    "@fastify/websocket": "11.0.2",
     "@relay/shared": "workspace:*",
     "@relay/db": "workspace:*",
     "@relay/core": "workspace:*",
