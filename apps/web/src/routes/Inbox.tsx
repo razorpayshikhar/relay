@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiGet, apiPost } from '../lib/api'
+import { useLiveRefresh } from '../lib/ws'
+import { EmptyState, ListSkeleton } from '../components/primitives'
 
 interface AttentionItem {
   id: string
@@ -8,6 +10,7 @@ interface AttentionItem {
   title: string
   context: any
   score: string
+  score_components?: { risk?: number; staleness?: number; blast_radius?: number }
   status: string
   created_at: string
 }
@@ -32,11 +35,8 @@ export function Inbox() {
       .finally(() => setLoading(false))
   }
 
-  useEffect(() => {
-    load()
-    const t = setInterval(load, 3000)
-    return () => clearInterval(t)
-  }, [])
+  useEffect(load, [])
+  useLiveRefresh(['attention'], load)
 
   async function act(id: string, fn: () => Promise<unknown>) {
     setBusy(id)
@@ -51,9 +51,9 @@ export function Inbox() {
   return (
     <div style={{ padding: 16, maxWidth: 760 }}>
       <h1 style={{ fontSize: 15, fontWeight: 590, margin: '0 0 12px', color: 'var(--text-primary)' }}>Inbox</h1>
-      {loading && items.length === 0 && <div style={{ color: 'var(--text-muted)' }}>Loading…</div>}
+      {loading && items.length === 0 && <ListSkeleton rows={3} />}
       {!loading && items.length === 0 && (
-        <div style={{ color: 'var(--text-faint)', fontSize: 13 }}>Nothing needs your attention right now.</div>
+        <EmptyState icon="✓" title="All clear. Relay is watching." description="Decisions that need you — draft tickets, risky review units, agent blockers — will show up here." />
       )}
       {items.map((item) => (
         <div key={item.id} className="card" style={{ marginBottom: 10 }}>
@@ -64,7 +64,16 @@ export function Inbox() {
               </span>
               <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 540 }}>{item.title}</div>
             </div>
-            <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>score {Number(item.score).toFixed(1)}</span>
+            <span
+              style={{ fontSize: 11, color: 'var(--text-faint)' }}
+              title={
+                item.score_components
+                  ? `why: risk ${item.score_components.risk ?? '?'} × staleness ${item.score_components.staleness ?? '?'} × blast radius ${item.score_components.blast_radius ?? '?'}`
+                  : undefined
+              }
+            >
+              score {Number(item.score).toFixed(1)}
+            </span>
           </div>
           {item.context && Object.keys(item.context).length > 0 && (
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
