@@ -55,12 +55,13 @@ registerReducer('ui.item.created', async (tx, event): Promise<Touched[]> => {
 })
 
 registerReducer('ui.item.state_changed', async (tx, event): Promise<Touched[]> => {
-  const p = event.payload as { workItemId: string; stateId: string; category?: string }
+  const p = event.payload as { workItemId: string; stateId: string; category?: string; sortOrder?: number }
   const completedAt = p.category === 'completed' ? event.createdAt : null
   const canceledAt = p.category === 'canceled' ? event.createdAt : null
   const startedAt = p.category === 'started' ? event.createdAt : null
   await tx.execute(sql`
     update work_items set state_id = ${p.stateId}, updated_at = ${event.createdAt},
+      sort_order = coalesce(${p.sortOrder ?? null}, sort_order),
       completed_at = coalesce(${completedAt}, completed_at),
       canceled_at = coalesce(${canceledAt}, canceled_at),
       started_at = coalesce(${startedAt}, started_at)
@@ -68,6 +69,72 @@ registerReducer('ui.item.state_changed', async (tx, event): Promise<Touched[]> =
   `)
   await insertActivity(tx, event, p.workItemId, 'state_changed', { stateId: p.stateId })
   return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+/** Pure drag-reorder within the same column/state — no state transition, so
+ * no activity entry (would be noise in the feed for every card nudge). Board
+ * drag (spec §5.5) uses `orderBetween()` (packages/core/src/ordering.ts,
+ * called server-side in the API route) to compute `sortOrder` from the drop
+ * position's neighbors. */
+registerReducer('ui.item.reordered', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; sortOrder: number }
+  await tx.execute(sql`update work_items set sort_order = ${p.sortOrder}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.item.assigned', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; assigneeUserId: string | null }
+  await tx.execute(sql`update work_items set assignee_user_id = ${p.assigneeUserId}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'assigned', { assigneeUserId: p.assigneeUserId })
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.item.priority_changed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; priority: number }
+  await tx.execute(sql`update work_items set priority = ${p.priority}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'priority_changed', { priority: p.priority })
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+/** Full-replacement label set (simpler than separate add/remove events — the
+ * UI computes the next full `labelIds[]` client-side for both `l` add and
+ * `shift+l` remove and always sends the complete list). */
+registerReducer('ui.item.labels_set', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; labelIds: string[] }
+  await tx.execute(sql`delete from work_item_labels where work_item_id = ${p.workItemId}`)
+  for (const labelId of p.labelIds) {
+    await tx.execute(sql`insert into work_item_labels (work_item_id, label_id) values (${p.workItemId}, ${labelId})`)
+  }
+  await tx.execute(sql`update work_items set updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'labeled', { labelIds: p.labelIds })
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.item.retitled', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; title: string }
+  await tx.execute(sql`update work_items set title = ${p.title}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'retitled', { title: p.title })
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.item.description_changed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; description: string }
+  await tx.execute(sql`update work_items set description = ${p.description}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, 'description_changed', {})
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.item.blocked_changed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { workItemId: string; blocked: boolean }
+  await tx.execute(sql`update work_items set blocked = ${p.blocked}, updated_at = ${event.createdAt} where id = ${p.workItemId}`)
+  await insertActivity(tx, event, p.workItemId, p.blocked ? 'blocked' : 'unblocked', {})
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.standup.posted', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { standupId: string }
+  await tx.execute(sql`update standups set posted_to_slack = true where id = ${p.standupId}`)
+  return [{ kind: 'standup', id: p.standupId }]
 })
 
 registerReducer('ui.item.commented', async (tx, event): Promise<Touched[]> => {

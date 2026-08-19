@@ -3,6 +3,7 @@ import type { DbTx } from '@relay/db'
 import type { RelayEvent, Touched } from '@relay/shared'
 import { registerReducer } from '../eventstore'
 import { extractRefs } from '../identifier'
+import { syncAgentTrustScore } from './trust-sync'
 
 interface PrOpenedPayload {
   id: string // pre-generated pr row id
@@ -124,10 +125,16 @@ registerReducer('github.pr.merged', async (tx, event): Promise<Touched[]> => {
   }
 
   if (p.authorType === 'agent') {
-    await tx.execute(sql`
+    const agentRow = await tx.execute(sql`
       update agents set stats = jsonb_set(stats, '{prs_merged}', (coalesce(stats->>'prs_merged','0')::int + 1)::text::jsonb)
       where name = ${p.authorId}
+      returning id
     `)
+    const agentId = (agentRow.rows[0] as any)?.id as string | undefined
+    if (agentId) {
+      await syncAgentTrustScore(tx, agentId)
+      touched.push({ kind: 'agent', id: agentId })
+    }
   }
 
   return touched

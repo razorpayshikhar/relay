@@ -1,9 +1,13 @@
 import { sql } from 'drizzle-orm'
 import type { Touched } from '@relay/shared'
 import { registerReducer } from '../eventstore'
+import { syncAgentTrustScore } from './trust-sync'
 
 /** Recomputes agents.stats from a capability signal + writes the capability_events
- * row. Event-sourced so seeded trust history survives `rebuild`. */
+ * row. Event-sourced so seeded trust history survives `rebuild`. Also recomputes
+ * `agents.trust_score` (via `trustScore()`, packages/core/src/trust.ts) so the
+ * Agents UI's headline number and sparkline are always derived from this same
+ * ledger, not left at the schema default. */
 registerReducer('seed.capability.recorded', async (tx, event): Promise<Touched[]> => {
   const p = event.payload as {
     agentId: string
@@ -30,6 +34,7 @@ registerReducer('seed.capability.recorded', async (tx, event): Promise<Touched[]
         (coalesce(stats->>${statKey}, '0')::int + 1)::text::jsonb)
         where id = ${p.agentId}`,
   )
+  await syncAgentTrustScore(tx, p.agentId)
   return [{ kind: 'agent', id: p.agentId }]
 })
 
