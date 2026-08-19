@@ -88,7 +88,7 @@ Every mutation flows through **one** function:
 appendEvent(tx, {source, type, actorType, actorId, payload, dedupeKey?, via}) → {event, effects}
 ```
 
-- Insert into `events` (append-only, `seq` bigserial) → run the registered **reducer** for `type` in the **same transaction** (updates derived tables + writes `activities`) → `pg_notify('relay_events', {seq, type, entities[]})` on commit.
+- Insert into `events` (append-only, `seq` bigserial) → run the registered **reducer** for `type` in the **same transaction** (updates derived tables + writes `activities`; the touched-entity list is persisted on the event row) → `pg_notify('relay_events', {seq})` on commit. The NOTIFY payload is **seq only** (Postgres caps payloads at 8000 bytes and an oversized payload fails the transaction); consumers fetch the event row by seq. The LISTEN connection is a **dedicated client** (never a pool checkout), with keepalive, auto-reconnect + re-LISTEN, and a catch-up scan on every reconnect.
 - Nothing else writes derived tables. API handlers, MCP tools, webhook handlers, pipelines, and cron all call `appendEvent`. Code review rule for the builder: any `db.update/insert` on a derived table outside `packages/core` reducers is a defect.
 - **Idempotency:** `dedupeKey` (webhook delivery id, slack event id, replay line id) has a unique index; duplicate appends are no-ops returning the original event.
 - **Rebuild:** `pnpm rebuild` truncates all derived tables and replays the event log through the reducers. A test asserts byte-identical derived state after rebuild. This command is demoable ("delete the cache, the truth survives").
@@ -98,7 +98,7 @@ Pipelines (F2/F3/F6/F7/F8) are **async reactions dispatched from the server's `L
 
 Two hard boundaries (review-mandated):
 
-- **Reducers are deterministic and DB-only.** Row IDs are pre-generated at append time and carried in the event payload (never `gen_random_uuid()` in a reducer); identifiers are allocated at append time into the payload; all reducer-written timestamps come from `event.created_at`, never wall clock; reducers never call adapters. Every adapter side-effect (GitHub comment/review, Slack post) lives in a pipeline keyed on the same event. `rebuild` replays **reducers only** (never pipelines) and resets derived counters (`teams.next_issue_number`, `agents.trust_score/stats`) before replay — this is what makes rebuild byte-identical and side-effect-free.
+- **Reducers are deterministic and DB-only.** Row IDs are pre-generated at append time and carried in the event payload (never `gen_random_uuid()` in a reducer); identifiers are allocated at append time into the payload; all reducer-written timestamps come from `event.created_at`, never wall clock; reducers never call adapters. Every adapter side-effect (GitHub comment/review, Slack post) lives in a pipeline keyed on the same event. `rebuild` replays **reducers only** (never pipelines), resets derived counters (`teams.next_issue_number`, `agents.trust_score/stats`) before replay, re-derives `next_issue_number = max(number)+1` per team after replay (allocation is emitter-side, so replay alone never advances it), and preserves `sim_state` (adapter-populated, not replayable). Seeded trust history is event-sourced through `seed.capability.recorded` so it, too, survives rebuild.
 - **Pipelines fail loudly.** Every handler is wrapped: on throw → structured log + `pipeline.failed` event + kind-specific fallback (F3: comment becomes "analysis failed — routed to human review" + needs_human attention). On boot, a catch-up scan re-dispatches trigger events whose output events are missing (idempotent via dedupe keys); cron-emitted events carry dedupe keys (`standup:<team>:<date>`).
 
 ### 2.4 Event flow
@@ -124,7 +124,8 @@ Linear semantics throughout. One deliberate deviation from the source doc (appro
 ```
 events            id uuid pk · seq bigserial uq · source enum(github|slack|mcp|ui|cron|alert|system)
                   · type text · actor_type enum(human|agent|system) · actor_id text?
-                  · payload jsonb · dedupe_key text uq? · via enum(live|replay) · created_at
+                  · payload jsonb · touched jsonb (entities the reducer touched — written post-reduce,
+                  read by WS bridge/pipelines) · dedupe_key text uq? · via enum(live|replay) · created_at
 
 users             id · handle uq · name · avatar_color · team_id? · is_oncall bool
 teams             id · key uq (e.g. PAY) · name · color · icon · slack_channel · lead_user_id?
@@ -197,7 +198,7 @@ Payload schemas live in `packages/shared` (zod). Every type has exactly one redu
 | `github.pr.closed` | webhook | pr state; activity | — |
 | `github.pr.review_submitted` | webhook | update matching `review_units` status; resolve attention item; capability event (`accepted`/`override`) | — |
 | `github.push` | webhook | activity on linked items | — |
-| `slack.message` | webhook | store thread context (sim: in-memory + `payload`) | F8 if `#incidents` keyword |
+| `slack.message` | webhook | store thread context (sim: `sim_state`) | F8 if `#incidents` keyword |
 | `slack.reaction_added` (🎫) | webhook | — | F2 draft pipeline |
 | `slack.interactive` | webhook (buttons) | route by `action_id`: draft confirm/edit/discard, dependency accept/decline | F2/F6 continuations |
 | `mcp.session.started/ended` | MCP | upsert `agent_sessions`; `agents.last_seen_at`; activity | — |
@@ -209,13 +210,15 @@ Payload schemas live in `packages/shared` (zod). Every type has exactly one redu
 | `mcp.handoff` | MCP | session → handed_off; structured handoff activity {attempted[], ruled_out[], hypothesis, resume_state}; attention item | — |
 | `ui.item.created/updated/state_changed/commented/delegated/labeled/...` | REST | corresponding derived updates + activity | — |
 | `ui.draft.confirmed/discarded/linked` | REST (demo panel or Slack sim) | draft status; on confirm create work_item + thread link | F1 tracking |
-| `ui.review_unit.approved/changes_requested` | REST (attention card) | unit status; resolve attention; adapter side-effect: submit GH review | — |
+| `ui.review_unit.approved/changes_requested` | REST (attention card) | unit status; resolve attention (status-guarded) | pipeline submits the GH review via GitHubPort (claim-first) |
 | `ui.attention.resolved/dismissed` | REST | attention status | — |
 | `pipeline.review.completed` | F3 | insert `review_units`; attention items for needs_human; activity (incl. drift warnings) | — |
 | `pipeline.draft.created` | F2 | insert `drafts`; attention item (draft_confirm) | — |
 | `pipeline.dependency.created` | F6 | create dependency work_item + symmetric links + attention + activity both sides | — |
 | `pipeline.standup.generated` | F7 | insert `standups` | — |
 | `pipeline.failed` | bus wrapper | activity/log record of the failure | kind-specific fallback (F3 → needs_human) |
+| `pipeline.completed` | side-effect pipelines | no-op marker (dedupeKey `<kind>:<triggerSeq>`) — claim-first: appended *before* the side-effect; duplicate ⇒ skip | — |
+| `seed.capability.recorded` | seed script | write `capability_events` row + recompute agent stats (event-sourced trust history) | — |
 | `alert.fired` | webhook `/webhooks/alerts` | — | F8 |
 | `pipeline.incident.triaged` | F8 | create incident work_item + triage activity + attention (on-call) | — |
 
