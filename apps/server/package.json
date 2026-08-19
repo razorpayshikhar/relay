@@ -8,11 +8,19 @@
   },
   "dependencies": {
     "fastify": "5.2.0",
-    "@relay/shared": "workspace:*"
+    "@relay/shared": "workspace:*",
+    "@relay/db": "workspace:*",
+    "@relay/core": "workspace:*",
+    "@relay/adapters": "workspace:*",
+    "drizzle-orm": "0.36.4",
+    "pg": "8.13.1",
+    "node-cron": "3.0.3"
   },
   "devDependencies": {
     "tsx": "4.19.2",
     "vitest": "2.1.8",
-    "typescript": "5.7.2"
+    "typescript": "5.7.2",
+    "@types/pg": "8.11.10",
+    "@types/node-cron": "3.0.11"
   }
 }

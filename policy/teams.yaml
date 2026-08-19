@@ -1,0 +1,10 @@
+teams:
+  - key: PAY
+    ownedPaths: ["internal/payments/**", "internal/pg-router/**"]
+    slackChannel: "#payments-eng"
+  - key: PLT
+    ownedPaths: ["internal/platform/**", "internal/sdk/**", "internal/auth/**"]
+    slackChannel: "#platform-eng"
+  - key: CHK
+    ownedPaths: ["internal/checkout/**", "web/checkout/**"]
+    slackChannel: "#checkout-eng"

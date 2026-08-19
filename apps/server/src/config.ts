@@ -5,6 +5,7 @@ export interface RelayConfig {
   secrets: { githubWebhook: string; slackSigning: string; demoKey: string }
   llmModel: string
   standupCron: string
+  logger?: { error: (obj: unknown, msg?: string) => void; info: (obj: unknown, msg?: string) => void }
 }
 
 export function loadConfig(env: Record<string, string | undefined>): RelayConfig {

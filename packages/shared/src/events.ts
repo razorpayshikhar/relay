@@ -41,7 +41,7 @@ export const eventInputSchema = z.object({
   via: z.enum(viaValues).default('live'),
 })
 
-export type EventInput = z.infer<typeof eventInputSchema>
+export type EventInput = z.input<typeof eventInputSchema>
 
 export interface RelayEvent {
   id: string

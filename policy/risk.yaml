@@ -1,0 +1,32 @@
+buckets:
+  - name: lockfiles
+    globs: ["**/*.lock", "**/pnpm-lock.yaml", "**/package-lock.json", "**/go.sum"]
+    verdict: auto_cleared
+  - name: generated
+    globs: ["**/generated/**", "**/*.pb.go", "**/*_gen.go"]
+    verdict: auto_cleared
+  - name: snapshots
+    globs: ["**/__snapshots__/**", "**/*.snap"]
+    verdict: auto_cleared
+  - name: docs
+    globs: ["**/*.md", "docs/**"]
+    verdict: auto_cleared
+  - name: tests
+    globs: ["**/*_test.go", "**/*.test.ts", "**/*.spec.ts"]
+    verdict: agent_review
+  - name: migrations
+    globs: ["**/migrations/**"]
+    verdict: needs_human
+  - name: auth
+    globs: ["internal/auth/**", "**/auth/**"]
+    verdict: needs_human
+  - name: payments
+    globs: ["internal/payments/**", "**/payments/**"]
+    verdict: needs_human
+needsHumanGlobs:
+  - "internal/auth/**"
+  - "internal/payments/**"
+  - "**/migrations/**"
+incidentGlobs:
+  - "internal/payments/**"
+  - "internal/auth/**"
