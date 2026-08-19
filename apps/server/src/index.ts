@@ -1,8 +1,17 @@
+import { createDb } from '@relay/db'
 import { buildApp } from './app'
 import { loadConfig } from './config'
+import { createAdapters } from './adapters-factory'
+import { startBus } from './bus'
+import './pipelines/review'
 
 const cfg = loadConfig(process.env)
-const app = buildApp(cfg)
+const db = createDb(cfg.databaseUrl)
+const adapters = createAdapters(db, cfg)
+const ctx = { db, adapters, config: cfg }
+
+const bus = startBus(ctx)
+const app = buildApp(cfg, ctx)
 
 app
   .listen({ port: cfg.port, host: '127.0.0.1' })
@@ -11,3 +20,9 @@ app
     app.log.error(err)
     process.exit(1)
   })
+
+process.on('SIGTERM', async () => {
+  await bus.stop()
+  await app.close()
+  process.exit(0)
+})
