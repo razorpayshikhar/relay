@@ -1,0 +1,26 @@
+{
+  "name": "@relay/db",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "migrate": "tsx src/migrate.ts",
+    "seed": "tsx src/seed/index.ts",
+    "rebuild": "tsx src/rebuild.ts",
+    "drizzle:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@relay/shared": "workspace:*",
+    "drizzle-orm": "0.36.4",
+    "pg": "8.13.1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.28.1",
+    "vitest": "2.1.8",
+    "typescript": "5.7.2",
+    "tsx": "4.19.2",
+    "@types/pg": "8.11.10"
+  }
+}
