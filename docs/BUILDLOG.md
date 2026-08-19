@@ -339,3 +339,157 @@ pnpm --filter @relay/desktop build      # or: pnpm desktop:build
 open apps/desktop/src-tauri/target/release/bundle/macos/Relay.app
 # (still needs the server running separately at :4000 for the app to have data to show)
 ```
+
+## Phase 2 UI — round 2: palette, keymap, board, property menus, projects, agents, reports, peek (this session, 2026-08-19 continued further)
+
+Took the phase-2 UI from "minimum viable" (list/detail/inbox/demo panel only) to substantially spec-complete,
+in the task's stated priority order. Built and manually verified against the real running dev server
+(`apps/server` :4000, `apps/web` :5173) — every item below was exercised live in a browser, not just typechecked.
+
+**1. Command palette** (`components/CommandPalette.tsx`) — `cmd+k`, built on `cmdk` (new dependency). Sections:
+Create, Navigation, Teams (issues+board per team), Agents, Issues (live-fetched, fuzzy-matched by cmdk's own
+scorer), Demo (`demo:` prefix — "open control panel", "generate <TEAM> standup" which calls the real
+`/api/standups/generate` and navigates to Reports). Verified: typed "webhook" narrows to PAY-1, Enter navigates
+to its detail page.
+
+**2. Full keymap** (`lib/keymap.ts`) — a small scope-stacked engine (global < view < overlay) driven by one
+`KEYMAP` data table (spec §5.10) shared with the `?` shortcut overlay (`components/ShortcutOverlay.tsx`), so
+the two can never drift. Prefix-key chords (`g i`, `m b`) are resolved via a 1s buffer; prefix keys are
+*derived* from the table (any first word of a two-word entry), not hardcoded, so `g`/`m` never fire alone while
+`d`/`s`/`a`/`p`/`l` (which are both standalone bindings and a chord's second key) still fire immediately when
+no prefix is pending. 16 unit tests (`lib/keymap.test.tsx`) cover this plus input-guarding and
+overlay-swallows-lower-scope behavior. **Real bug caught by manual verification, not the unit tests**: browsers
+report `key="?"` (or `"#"`) *with* `shiftKey: true` simultaneously — the shift is already baked into the
+character. The original `normalizeKey` re-added a `"shift+"` prefix on top, producing `"shift+?"`, which could
+never match the table's bare `"?"` entry, so **the shortcuts overlay never opened**. Fixed by only prepending
+`"shift+"` for letters/named keys, where it's a genuine independent modifier; added regression tests for both
+the unit and the end-to-end match.
+
+**3. Board view** (`routes/Board.tsx`) — per-team columns by workflow state, native HTML5 drag-and-drop (no
+`@dnd-kit` dependency added — plain `draggable`/`onDragOver`/`onDrop`). Drop sends the drop point's neighbor
+`sort_order`s to the server, which computes the actual fractional value via the *existing*
+`orderBetween()` (`packages/core/src/ordering.ts`) — reused, not reimplemented client-side, per the task's
+explicit instruction. Verified with a real drag (synthetic `DragEvent` dispatch, since this environment's
+mouse-based drag simulation doesn't trigger native HTML5 DnD — see Deviations) moving PAY-2 from Todo to In
+Progress; reloaded the page and confirmed it persisted.
+
+**4. Property menus** (`components/PropertyMenu.tsx` + `PropertyMenus.tsx`) — one generic Radix-popover
+searchable list behind Status/Priority/Assignee/Delegate/Label pickers, used from list rows
+(`components/IssueRow.tsx`), board cards, and the detail rail (`components/PropertiesRail.tsx`). Assignee only
+ever lists humans, Delegate only ever lists agents (diamond glyph + "Agent" chip), enforcing Linear's 2026
+delegation split at the picker level, not just in the result. Verified live: opened each menu on a real issue,
+changed priority to Urgent, delegated to `claude-payments`, added it to a project — each produced a real
+granular activity-feed entry ("Shikhar changed priority", "Shikhar delegated this to an agent").
+
+**5. Projects** (`routes/Projects.tsx`, `ProjectDetail.tsx`) — list with computed progress bars (no manual
+progress field anywhere — always `completed / (total - canceled)` from a live query), health
+(on-track/at-risk from open blockers), an indented ASCII-simple dependency-chain list
+(blocked-by/blocks arrows, resolving cross-team link targets). Verified: assigned PAY-3 to "Webhook
+Reliability" via its detail page's Project picker, watched the project card's progress bar update from 0/0 to
+0/1 live.
+
+**6. Agents** (`routes/Agents.tsx`, `AgentProfile.tsx`) — directory (diamond avatars, status dot from open
+sessions, mono trust score colored by band, stat chips), profile (inline-SVG trust-history sparkline replayed
+cumulatively from `capability_events` through the existing pure `trustScore()`, scope chips, capability table
+with reliable/needs-supervision/not-yet verdicts, sessions timeline, override log). **Real bug found and
+fixed**: `agents.trust_score` was written by the schema default only — `seed.capability.recorded`'s reducer
+updated `agents.stats` but never recomputed `trust_score`, so every agent showed the same flat 50 regardless of
+signal history. Added `packages/core/src/reducers/trust-sync.ts` (`syncAgentTrustScore`, wired into
+`seed.capability.recorded` and `github.pr.merged`); after reseeding, claude-payments/claude-platform/oncall-bot
+now show real, differentiated scores (100/70/65) driven by their actual merge/accept/override counts. **Second
+real bug found and fixed**: `GET /api/agents/:id` 500'd for any non-uuid `:id` (`invalid input syntax for type
+uuid`) because `id = ${id} or name = ${id}` tries to parse the literal as uuid before the `or` branch is even
+considered — Postgres doesn't short-circuit per-branch type coercion. This broke *every* agent-profile link in
+the UI, since the command palette and directory both link by `agent.name`. Fixed with `id::text = ${id}`.
+
+**7. Reports** (`routes/Reports.tsx`) — standup list, on-demand "Generate" (calls the real F7 pipeline via new
+`POST /api/standups/generate`, factored out of the cron pipeline in `apps/server/src/pipelines/standup.ts`
+without touching the existing cron handler), a reader pane with a separate "Post to Slack" action (`POST
+/api/standups/:id/post`) so a human reviews before it goes out. Verified fully live: generated a CHK digest via
+the UI, read it in the pane, clicked "Post to Slack", and confirmed the exact digest text landed in
+`sim_state`'s `#checkout-eng` channel as `relay-bot`.
+
+**8. Peek** (`components/PeekModal.tsx`) — `space` on a focused list row opens a centered modal sharing the
+same `IssueDetailContent`/`useIssueDetail` hook as the full-page route (same identifier, same data, spec
+§5.6), `Open full ↗` navigates to the real route. Verified: `j`/`j` to focus PLT-3, `space` opened its peek with
+full properties rail and activity, `Escape` closed back to the list with focus retained.
+
+**9. Polish**: self-hosted Inter Variable + JetBrains Mono (`@fontsource-variable/inter`,
+`@fontsource/jetbrains-mono`, imported in `AppShell.tsx` — closes the phase-0 BUILDLOG deviation); loading
+skeletons (`components/primitives.tsx`'s `ListSkeleton`) instead of blank-flash or "Loading…" text on every
+view; empty states on every view (Issues/Triage/Projects/Agents/Inbox — Inbox's now reads "All clear. Relay is
+watching." per spec §5.9's exact zero-state copy); focus-visible rings site-wide; safe-by-default markdown
+renderer (`components/Markdown.tsx` — bold/code only, every token a React text node, no
+`dangerouslySetInnerHTML`/`rehype-raw`, used for descriptions/comments/standup digests); a small
+`lib/safeStorage.ts` wrapping `localStorage` with an in-memory fallback (hit a real environment where
+`window.localStorage` was unavailable in a jsdom test run — this degrades instead of crashing the app, and
+would also protect a real browser's private-mode/storage-blocked case).
+
+**10. Hardening**: WS client (`lib/ws.ts`) with exponential-backoff reconnect; every view subscribes via
+`useLiveRefresh` (WS push + a 15s fallback poll) instead of blind `setInterval`. **Manually verified WS
+resilience**, not just read the code: restarted the live `apps/server` process (`tsx watch` picked up a file
+touch) while the browser tab stayed open on the issue list — the header's live-status dot went to
+disconnected/reconnecting and back to green "live" on its own, no page reload, and the list kept working
+throughout (via the fallback poll while the socket was down). Multi-select (`lib/selection.ts`,
+`useSelection` — 4 unit tests) + `BulkBar` for shift-range/cmd-click selections with bulk status/priority/label
+actions, verified live: selected 2 issues from different teams, confirmed the Status bulk action was correctly
+disabled (workflow states are per-team) while Priority/Label weren't, applied a bulk priority change, watched
+both rows update.
+
+### Deviations / gotchas found while manually verifying in a browser (all fixed or noted)
+
+- **Binding a bare JS array as a drizzle `sql` template parameter** produces `"malformed array literal"`
+  against node-postgres (same class of issue already worked around once in `reducers/github.ts`'s
+  `findLinkedItemIds`) — hit this building the new label/link/session batch queries in `api.ts`; fixed with a
+  `uuidArray()` helper building an explicit `ARRAY[...]::uuid[]` literal.
+- **The "?" shortcuts-overlay bug, the agent-by-name 500, and the flat trust-score bug** (all described above)
+  were only caught by actually clicking through the running app in a browser — none of them would have shown
+  up from `pnpm verify` alone, since the affected code paths were individually type-correct and the existing
+  unit tests didn't exercise the specific input shapes (a shifted-punctuation keydown, a non-uuid route param,
+  a fresh agent with capability history) that triggered them. All three now have regression tests.
+- **This browser-automation environment's coordinate space is inconsistent with screenshot dimensions** for
+  raw `(x,y)` clicks (screenshots came back scaled ~1.6x smaller than the actual viewport in several cases),
+  making blind coordinate clicks unreliable; `ref`-based clicks (from `read_page`) were reliable for most
+  elements. A handful of plain `<div onClick>` targets (project-list cards, standup cards) still didn't
+  register via the tool's synthetic click even by ref, confirmed as a tool-level quirk (not an app bug) by
+  dispatching a real `element.click()` via the JS console tool and watching the exact same handler fire
+  correctly — used that as the fallback verification method throughout. Also: **screenshots taken immediately
+  after a hash-navigation intermittently race the paint** — `read_page`/`location.hash` reflected the new
+  route correctly while the screenshot still showed the previous view; a ~1s wait before screenshotting made
+  this reliable. Native HTML5 drag-and-drop (Board) also doesn't fire from this tool's mouse-drag simulation
+  (a browser-level limitation of most CDP-based automation for real `dragstart`/`dragover`/`drop` gesture
+  recognition) — verified board DnD instead by dispatching real `DragEvent`s with a shared `DataTransfer` via
+  the JS console tool, which exercises the exact same React handlers a real drag would.
+- **Stray state changes from mid-session tool-click confusion**: while debugging the coordinate-space issue
+  above, a few misdirected clicks landed on live state-icon triggers on the seeded issues and changed their
+  workflow state before the fix was found. Not a product bug — cleaned up with a final `pnpm --filter
+  @relay/server reset` (documented in the command list below) rather than chased individually.
+- **Not fixed (flagged as a follow-up, out of this session's UI-focused scope)**: `attention_items.score` is
+  always `0` — the pure, unit-tested `attentionScore()` (`packages/core/src/ranking.ts`, spec §F5) is never
+  actually called from the pipeline reducers that insert `attention_items` rows
+  (`pipeline.review.completed`/`pipeline.draft.created`/`pipeline.dependency.created`/
+  `pipeline.incident.triaged`, `mcp.blocker.flagged`/`mcp.handoff`). The Inbox correctly *reads and displays*
+  score/score_components (including a "why am I seeing this" tooltip), but every card currently ties at 0
+  since nothing ever writes a non-zero value. Confirmed live: approved a real review_unit decision card end to
+  end (F3 monster-PR → decomposition → Inbox → Approve → real GitHub review submitted, 98% auto-cleared, drift
+  warning shown) with `score: "0"` throughout. Wiring this in touches ~5-6 reducer call sites and a decision
+  about store-at-creation vs. compute-at-read (staleness grows with age, so a stored score goes stale) —
+  correctly scoped as its own task rather than squeezed in here.
+
+**Not attempted / cut**: per-team nested Triage/Board sidebar sub-navigation (spec §5.3's fuller tree —
+simplified to flat team links + a separate board-icon button per team); estimate/due-date property pickers
+(item #4's brief scoped this to status/assignee-or-delegate/priority/label only); `m x`/`m r` (mark
+blocking/related) keymap bindings are registered in the table (so they render correctly in the `?` overlay)
+but have no wired handler yet — `m b` (mark blocked) is the one that's real; `cmd+shift+.` (copy branch name)
+is registered but its real-world keyboard combo is ambiguous on a US layout (shift+period physically produces
+`>`, not `.`) and wasn't chased further; visual-regression goldens (still not attempted, per Phase 11).
+
+**Commands to know for next time:**
+
+```bash
+pnpm --filter @relay/db migrate         # apply schema migrations
+pnpm --filter @relay/server reset       # wipe + reseed dev DB (fixtures) — clean slate for a demo
+pnpm --filter @relay/server dev         # server on :4000 (tsx watch)
+pnpm --filter @relay/web dev            # web on :5173 (vite)
+pnpm verify                             # typecheck + every package's tests (92 tests as of this session)
+```
