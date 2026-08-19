@@ -1,0 +1,24 @@
+{
+  "name": "relay",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "db:up": "docker compose up -d db && ./scripts/wait-for-pg.sh",
+    "dev": "pnpm -r --parallel --filter './apps/*' dev",
+    "typecheck": "pnpm -r --if-present exec tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "seed": "pnpm --filter @relay/db seed",
+    "rebuild": "pnpm --filter @relay/db rebuild",
+    "replay": "pnpm --filter @relay/server replay",
+    "reset": "pnpm --filter @relay/server reset",
+    "verify": "pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "typescript": "5.7.2",
+    "vitest": "2.1.8",
+    "@types/node": "22.10.2"
+  }
+}
