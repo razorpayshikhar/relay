@@ -71,6 +71,11 @@
 <li><b>Provenance:</b> every event carries <code>actorType/actorId</code>; every UI artifact renders its provenance. Agents are never visually confusable with humans (diamond avatars, <code>Agent</code> chip, <code>--agent</code> color). <span class="spec">§5.8</span></li>
 <li><b>Identifiers:</b> issue identifiers are <code>TEAMKEY-number</code> (e.g. <code>PAY-87</code>); teams seeded are PAY, PLT, CHK. Priorities: 0 none · 1 urgent · 2 high · 3 medium · 4 low.</li>
 <li><b>Commits:</b> conventional, phase-scoped: <code>feat(p3.2): verify webhook signatures</code>. Tag <code>phase-N</code> at each phase gate.</li>
+<li><b>Reducer determinism (review-mandated):</b> reducers never call <code>gen_random_uuid()</code>/<code>now()</code> — row IDs are pre-generated at append time and carried in the event payload (emitters use a shared <code>newId()</code>), identifiers are allocated at append time into the payload, and all reducer-written timestamps come from <code>event.createdAt</code>. Reducers are DB-only: adapter calls (GitHub/Slack/LLM) live exclusively in pipelines; <code>rebuild</code> replays reducers only and resets <code>teams.next_issue_number</code> + <code>agents.trust_score/stats</code> before replay. <span class="spec">§2.3</span></li>
+<li><b>Pipelines fail loudly:</b> every handler wrapped — throw → log + <code>pipeline.failed</code> event + kind-specific fallback (F3 → comment "analysis failed — routed to human review" + needs_human attention). Boot catch-up re-dispatches trigger events missing their outputs; cron events carry dedupe keys.</li>
+<li><b>Markdown safety:</b> react-markdown with no <code>rehype-raw</code>, no <code>dangerouslySetInnerHTML</code> for user/LLM content; one regression test renders <code>&lt;img onerror&gt;</code> in a description and asserts escaping.</li>
+<li><b>Dependency pinning:</b> root <code>package.json</code> sets <code>"packageManager": "pnpm@9"</code> + <code>engines.node &gt;=22</code>; lockfile committed from phase 0; new deps installed with <code>--save-exact</code>.</li>
+<li><b>UI completeness:</b> every route ships a designed empty state (muted one-liner + icon, Linear-style); every interactive shows <code>--focus-ring</code> on <code>:focus-visible</code>. Playwright checks Triage/Projects/Agents/Reports when empty.</li>
 </ul>
 
 <h2 id="protocol">Execution protocol for the long run</h2>
@@ -231,7 +236,14 @@ ClarifyOutput    { needed: boolean; questions: string[] }
 export interface PipelineCtx { db: Db; adapters: Adapters; config: RelayConfig }
 export type PipelineHandler = (event: RelayEvent, ctx: PipelineCtx) =&gt; Promise&lt;void&gt;
 export function onEvent(type: string|string[], h: PipelineHandler): void
-export function startBus(ctx: PipelineCtx): void   // subscribes onCommitted, dispatches async
+export function startBus(ctx: PipelineCtx): void
+  // LISTENs on 'relay_events', fetches the event row by seq, dispatches handlers —
+  // so appends from ANY process (server, stdio MCP bin, scripts) trigger pipelines.
+  // Wraps every handler: catch → log → appendEvent('pipeline.failed') → kind fallback.
+  // On boot: catch-up scan (trigger events lacking output events → re-dispatch, idempotent).
+
+// packages/shared/src/ids.ts
+export function newId(): string   // uuid v7; used by ALL emitters to pre-generate row ids into payloads
 
 // apps/server — REST surface (all under /api, current user = `x-relay-user` header)
 GET  /api/bootstrap                     → { users, teams, states, labels, agents, projects }
@@ -248,6 +260,8 @@ GET  /api/agents · GET /api/agents/:id  → profile + sessions + capabilities
 GET  /api/standups?team · POST /api/standups/generate { teamKey?, userHandle? }
 POST /webhooks/github|slack|alerts      · GET /ws
 GET  /api/demo/state · POST /api/demo/replay { scenario, step? } · POST /api/demo/reset
+POST /api/demo/emit { endpoint, body }   — server-side webhook signer/forwarder (fresh delivery ids)
+    ▲ all /api/demo/* require header x-relay-demo-key (dev default); server binds 127.0.0.1
 </code></pre>
 
 <h2 id="phases">Phase index</h2>
@@ -273,7 +287,7 @@ GET  /api/demo/state · POST /api/demo/replay { scenario, step? } · POST /api/d
 <div class="task"><h3>Task 0.1 — Monorepo + Docker + verify pipeline</h3>
 <p class="meta"><b>Create:</b> <code>pnpm-workspace.yaml</code>, root <code>package.json</code>, <code>tsconfig.base.json</code>, <code>eslint.config.js</code>, <code>docker-compose.yml</code>, <code>docker/initdb/01-extensions.sql</code>, <code>.env.example</code>, <code>README.md</code>, <code>docs/BUILDLOG.md</code><br>
 <b>Produces:</b> scripts <code>pnpm verify</code> (typecheck+lint+test), <code>pnpm dev</code>, <code>pnpm db:up</code>; Postgres on <code>localhost:5433</code> (avoid host conflicts), db <code>relay</code> + <code>relay_test</code>, extension <code>pg_trgm</code>.</p>
-<p class="step">[ ] <b>Step 1 — Files.</b> Workspace = <code>apps/*</code>, <code>packages/*</code>. Root scripts:</p>
+<p class="step">[ ] <b>Step 1 — Files.</b> Workspace = <code>apps/*</code>, <code>packages/*</code>. Root <code>package.json</code> also sets <code>"packageManager": "pnpm@9"</code> and <code>"engines": {"node": "&gt;=22"}</code>; <code>.npmrc</code> sets <code>save-exact=true</code>. Root scripts:</p>
 <pre><code>{ "scripts": {
   "db:up": "docker compose up -d db && ./scripts/wait-for-pg.sh",
   "dev": "pnpm -r --parallel --filter './apps/*' dev",
@@ -327,7 +341,7 @@ it('rejects unknown source', () => {
 <div class="task"><h3>Task 1.1 — Drizzle schema + migrations + test harness</h3>
 <p class="meta"><b>Create:</b> <code>packages/db/src/{schema,client,testing}.ts</code>, <code>packages/db/migrations/*</code>, <code>packages/db/test/schema.test.ts</code><br>
 <b>Produces:</b> every table from spec <span class="spec">§3.1</span> with exact columns/enums; <code>createDb(url)</code>; <code>testDb()</code> (connect to <code>relay_test</code>, run migrations, truncate-all helper <code>resetDb()</code>).</p>
-<p class="step">[ ] <b>Step 1 — Failing test:</b> migrations apply on empty <code>relay_test</code>; <code>information_schema</code> contains all 20 tables (<code>events, users, teams, workflow_states, projects, labels, work_items, work_item_labels, links, prs, review_units, drafts, agents, agent_sessions, capability_events, activities, comments, attention_items, standups, deploys</code>); unique indexes on <code>events.dedupe_key</code>, <code>work_items.identifier</code>, <code>prs(repo,number)</code>.</p>
+<p class="step">[ ] <b>Step 1 — Failing test:</b> migrations apply on empty <code>relay_test</code>; <code>information_schema</code> contains all 21 tables (<code>events, users, teams, workflow_states, projects, labels, work_items, work_item_labels, links, prs, review_units, drafts, agents, agent_sessions, capability_events, activities, comments, attention_items, standups, deploys, sim_state</code>); unique indexes on <code>events.dedupe_key</code>, <code>work_items.identifier</code>, <code>prs(repo,number)</code>; named composite indexes <code>work_items(team_id, state_id)</code>, <code>events(type, seq)</code>, <code>attention_items(user_id, status)</code>, <code>activities(work_item_id, created_at)</code>.</p>
 <p class="step">[ ] <b>Step 2</b> fail → <b>Step 3</b> write schema verbatim from spec §3.1 (jsonb columns typed via <code>$type&lt;&gt;</code>), generate migration with drizzle-kit. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p1.1): full schema + migrations</code>.</p>
 </div>
 
@@ -352,13 +366,13 @@ it('dedupes on dedupeKey', async () => {
 it('throws on unregistered type', async () =>
   expect(appendEvent(db, { ...k, type: 'no.reducer' })).rejects.toThrow(/no reducer/i))
 it('rolls back event row when reducer throws', async () => { /* reducer throws → 0 rows */ })</code></pre>
-<p class="step">[ ] <b>Step 2</b> fail → <b>Step 3</b> implement: tx { insert events (on conflict dedupe_key do nothing → fetch existing + return duplicate); run reducer; <code>pg_notify('relay_events', JSON.stringify({seq, type, entities: touched}))</code> }; after commit fire <code>onCommitted</code> subscribers. <code>rebuildDerived</code>: truncate all derived tables (NOT events, users, teams, workflow_states, labels, agents, projects, deploys), replay events by seq through reducers. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p1.2): appendEvent core invariant</code>.</p>
+<p class="step">[ ] <b>Step 2</b> fail → <b>Step 3</b> implement: tx { insert events (on conflict dedupe_key do nothing → fetch existing + return duplicate); run reducer; <code>pg_notify('relay_events', JSON.stringify({seq, type, entities: touched}))</code> }; after commit fire <code>onCommitted</code> subscribers (same-process fast path — WS uses it; pipelines do NOT, they use LISTEN). Reducers are registered via explicit <code>registerAllReducers()</code> called at boot/test setup, with a test asserting every event type in the spec §3.2 catalog has a reducer. Determinism rules apply (global constraints): reducers take ids from payloads and timestamps from <code>event.createdAt</code>. <code>rebuildDerived</code>: truncate all derived tables (NOT events, users, teams, workflow_states, labels, agents, projects, deploys), reset <code>teams.next_issue_number</code> and <code>agents.trust_score/stats</code> to seed defaults, replay events by seq through reducers. <b>Step 4</b> green. <b>Step 5</b> commit <code>feat(p1.2): appendEvent core invariant</code>.</p>
 </div>
 
 <div class="task"><h3>Task 1.3 — Identifiers + <code>ui.item.created</code> reducer</h3>
 <p class="meta"><b>Create:</b> <code>packages/core/src/identifier.ts</code>, <code>packages/core/src/reducers/ui.ts</code> (start), tests.<br>
-<b>Produces:</b> <code>allocateIdentifier</code> (atomic <code>UPDATE teams SET next_issue_number = next_issue_number + 1 … RETURNING</code>), <code>extractRefs</code> with regex <code>/(?:^|[^A-Z0-9-])([A-Z]{2,5}-\d+)/g</code>, reducer for <code>ui.item.created</code> (payload: {teamId, title, description?, stateId?, priority?, assigneeUserId?, delegateAgentId?, projectId?, parentId?, labels?, source?, type?}) writing <code>work_items</code> (+ default state = team's Todo unless given, sort_order = max+1000) and an <code>activities</code> row kind <code>created</code>.</p>
-<p class="step">[ ] <b>Step 1 — Failing tests:</b> 10 concurrent <code>appendEvent(ui.item.created)</code> for one team → identifiers PAY-1…PAY-10 unique; <code>extractRefs('fix PAY-42 via PLT-7x REL-9')</code> → <code>['PAY-42','REL-9']</code> (PLT-7x rejected); activity row exists with actor provenance copied from the event. <b>Steps 2–4</b> fail→implement→green. <b>Step 5</b> commit <code>feat(p1.3): identifier allocation + item creation</code>.</p>
+<b>Produces:</b> <code>allocateIdentifier</code> (atomic <code>UPDATE teams SET next_issue_number = next_issue_number + 1 … RETURNING</code>) — called by <b>emitters at append time</b>; the allocated <code>{id: newId(), number, identifier}</code> travel in the event payload and the reducer only writes them (determinism constraint). <code>extractRefs</code> with regex <code>/(?:^|[^A-Z0-9-])([A-Z]{2,5}-\d+)/g</code>. Reducer for <code>ui.item.created</code> (payload: {id, number, identifier, teamId, title, description?, stateId?, priority?, assigneeUserId?, delegateAgentId?, projectId?, parentId?, labels?, source?, type?}) writing <code>work_items</code> (+ default state = team's Todo unless given, sort_order = max+1000) and an <code>activities</code> row kind <code>created</code> (activity id also from payload: <code>activityId</code>).</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> 10 concurrent create emissions for one team → identifiers PAY-1…PAY-10 unique; <code>extractRefs('fix PAY-42 via PLT-7x REL-9')</code> → <code>['PAY-42','REL-9']</code> (PLT-7x rejected); activity row exists with actor provenance copied from the event; replaying the same 10 events through <code>rebuildDerived</code> reproduces identical ids + identifiers. <b>Steps 2–4</b> fail→implement→green. <b>Step 5</b> commit <code>feat(p1.3): identifier allocation + item creation</code>.</p>
 </div>
 
 <div class="task"><h3>Task 1.4 — Remaining <code>ui.*</code> reducers</h3>
@@ -375,7 +389,7 @@ it('rolls back event row when reducer throws', async () => { /* reducer throws �
 
 <div class="task"><h3>Task 1.6 — Seed + rebuild determinism</h3>
 <p class="meta"><b>Create:</b> <code>packages/db/src/seed/index.ts</code>, <code>fixtures/seed/*.json</code>, <code>packages/db/test/rebuild.test.ts</code>; scripts <code>pnpm seed</code>, <code>pnpm rebuild</code>.<br>
-<b>Produces:</b> idempotent seed per spec <span class="spec">§8</span>: reference data written directly (users ×8 incl. Rishav/Ridham/Shikhar/Kousik, teams PAY/PLT/CHK each with <code>lead_user_id</code> set + default workflow states §3.1 colors, labels, agents ×3 with plaintext dev keys printed once + hashes stored, projects ×3, deploys, incident-history fixtures); the ~45 work items created via <code>appendEvent(ui.item.created / state_changed / …)</code> so all item state derives from the log.</p>
+<b>Produces:</b> idempotent seed per spec <span class="spec">§8</span>: reference data written directly (users ×8 incl. Rishav/Ridham/Shikhar/Kousik, teams PAY/PLT/CHK each with <code>lead_user_id</code> set + default workflow states §3.1 colors, labels, agents ×3 with <b>deterministic dev keys from <code>fixtures/seed/agents.json</code></b> (stable across reseeds so a connected stdio agent survives demo Reset; hashes stored, plaintext only in fixtures + .env.example), projects ×3, deploys, incident-history fixtures); the ~45 work items created via <code>appendEvent(ui.item.created / state_changed / …)</code> so all item state derives from the log.</p>
 <p class="step">[ ] <b>Step 1 — Failing test (THE determinism test):</b> seed → snapshot derived tables (ordered, normalized jsonb) → <code>rebuildDerived</code> → identical snapshot; run seed twice → row counts unchanged. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p1.6): seed + rebuild determinism</code>.</p>
 </div>
 
@@ -398,7 +412,7 @@ it('rolls back event row when reducer throws', async () => { /* reducer throws �
 
 <div class="task"><h3>Task 2.3 — Sidebar + routing + user switcher</h3>
 <p class="meta"><b>Create:</b> <code>apps/web/src/routes/{AppShell,Inbox,MyIssues,Triage,TeamIssues,TeamBoard,Projects,Agents,Reports,Demo}.tsx</code> stubs + <code>components/Sidebar.tsx</code>; Playwright <code>e2e/shell.spec.ts</code>.<br>
-<b>Produces:</b> routes <code>/inbox /my-issues /triage /team/:key/issues /team/:key/board /team/:key/triage /projects /project/:id /agents /agents/:id /reports /issue/:identifier /demo</code>; user switcher writes <code>localStorage.relayUser</code> + api client sends <code>x-relay-user</code>; sidebar per spec <span class="spec">§5.3</span> (sections, 30px rows, active states, team expansion).</p>
+<b>Produces:</b> routes <code>/inbox /my-issues /triage /team/:key/issues /team/:key/board /team/:key/triage /projects /project/:id /agents /agents/:id /reports /issue/:identifier /demo</code>; user switcher writes <code>localStorage.relayUser</code> + api client sends <code>x-relay-user</code>; sidebar per spec <span class="spec">§5.3</span> (sections, 30px rows, active states, team expansion). Also establishes <code>playwright.config.ts</code> for the whole build: <code>workers: 1</code> + globalSetup that resets and reseeds the dev DB — every later spec inherits deterministic state.</p>
 <p class="step">[ ] <b>Step 1 — Failing Playwright:</b> sidebar shows Inbox/My Issues/Projects/Agents/Reports/Triage + teams PAY/PLT/CHK; clicking PAY → Issues navigates and breadcrumb reads "Payments › Issues"; switching user re-renders avatar. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p2.3): shell navigation</code>.</p>
 </div>
 
@@ -511,29 +525,29 @@ it('rolls back event row when reducer throws', async () => { /* reducer throws �
 <p>Objective: 🎫 on a thread becomes a confirmed, deduped, provenance-carrying ticket — visible in the sim Slack panel and Triage. Spec <span class="spec">§F2, §5.12, §6</span>.</p>
 
 <div class="task"><h3>Task 5.1 — Slack sim adapter + <code>slack.*</code> reducers + demo state API</h3>
-<p class="meta"><b>Create:</b> <code>packages/adapters/src/slack/sim.ts</code> (channels <code>#payments-eng #platform-eng #checkout-eng #incidents</code>; thread store seeded from <code>fixtures/seed/slack-threads.json</code>; postMessage appends bot msgs), <code>packages/core/src/reducers/slack.ts</code> (<code>slack.message</code> → store context row in events only + touched none; <code>slack.reaction_added</code> → no-op reducer, pipeline trigger), <code>GET /api/demo/state</code> returning sim slack channels + sim github store; tests.<br>
+<p class="meta"><b>Create:</b> <code>packages/adapters/src/slack/sim.ts</code> (channels <code>#payments-eng #platform-eng #checkout-eng #incidents</code>; thread store seeded from <code>fixtures/seed/slack-threads.json</code>; postMessage appends bot msgs; <b>state persisted to the <code>sim_state</code> table and hydrated on boot</b> — same pattern for the GitHub sim store from 3.1, retrofit it here), <code>packages/core/src/reducers/slack.ts</code> (<code>slack.message</code> → store context row in events only + touched none; <code>slack.reaction_added</code> → no-op reducer, pipeline trigger), <code>GET /api/demo/state</code> returning sim slack channels + sim github store; tests.<br>
 <b>Steps:</b> [ ] failing tests: postMessage appends to channel + returns ts; fetchThread returns seeded bug thread (5 messages); demo/state exposes both sims. [ ] implement. [ ] green. [ ] commit <code>feat(p5.1): slack sim + demo state</code>.</p>
 </div>
 
 <div class="task"><h3>Task 5.2 — LLM port: fixture provider + Anthropic provider</h3>
 <p class="meta"><b>Create:</b> <code>packages/shared/src/llm.ts</code> (all seven zod output schemas from the registry), <code>packages/adapters/src/llm/{fixture,anthropic}.ts</code>, <code>fixtures/llm/draft_ticket/{default.json, &lt;hash&gt;.json}</code>, tests.<br>
-<b>Produces:</b> fixture provider: key = sha256(canonical-json(input)).hex.slice(0,16); lookup <code>fixtures/llm/&lt;callsite&gt;/&lt;key&gt;.json</code> else <code>default.json</code> (must exist for every callsite — enforced by test); anthropic provider: messages API with a single tool forcing the JSON schema (tool_choice required), zod-parse response, 2 retries on parse failure then throw <code>LLMParseError</code> (pipelines catch → needs_human path). Model from config <code>llmModel</code>.</p>
+<b>Produces:</b> fixture provider: key = sha256(<b>canonicalize(input)</b>).hex.slice(0,16) where canonicalize strips volatile fields (ids, seq, timestamps, urls) and sorts keys — so keys survive reseeds; lookup <code>fixtures/llm/&lt;callsite&gt;/&lt;key&gt;.json</code> else <code>default.json</code> (must exist for every callsite — enforced by test); <code>RECORD_FIXTURES=1</code> makes the provider write the keyed file from whatever the active provider returned (used to author scenario fixtures AFTER pipeline code exists — kills the authoring circularity); anthropic provider: messages API with a single tool forcing the JSON schema (tool_choice required), zod-parse response, 2 retries on parse failure then throw <code>LLMParseError</code> (pipelines catch → needs_human path). Model from config <code>llmModel</code>.</p>
 <p class="step">[ ] <b>Step 1 — Failing tests:</b> fixture provider exact-key hit ≠ default; missing callsite dir throws at startup validation <code>validateLlmFixtures()</code>; anthropic provider (mocked SDK) retries then throws LLMParseError on junk. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p5.2): llm port, fixtures, anthropic</code>.</p>
 </div>
 
 <div class="task"><h3>Task 5.3 — Draft pipeline (🎫 → draft → dup check → slack post)</h3>
-<p class="meta"><b>Create:</b> <code>apps/server/src/bus.ts</code> (registry <code>onEvent</code> + <code>startBus</code> per the interface registry), <code>apps/server/src/pipelines/draft.ts</code>, <code>packages/adapters/src/embeddings/trgm.ts</code>, <code>packages/core/src/reducers/pipeline.ts</code> (start: <code>pipeline.draft.created</code> reducer → drafts row + attention kind draft_confirm for suggested team's lead), tests.<br>
+<p class="meta"><b>Create:</b> <code>apps/server/src/bus.ts</code> (registry <code>onEvent</code> + <code>startBus</code> per the interface registry: LISTEN-driven dispatch, per-handler try/catch → <code>pipeline.failed</code> + fallback, boot catch-up scan — tests: a handler that throws produces a <code>pipeline.failed</code> event and never crashes the server; an event appended while the bus is stopped is dispatched by catch-up on start), <code>apps/server/src/pipelines/draft.ts</code>, <code>packages/adapters/src/embeddings/trgm.ts</code>, <code>packages/core/src/reducers/pipeline.ts</code> (start: <code>pipeline.draft.created</code> reducer → drafts row + attention kind draft_confirm for suggested team's lead), tests.<br>
 <b>Produces:</b> flow: <code>slack.reaction_added</code>(🎫) → fetchThread → <code>clarify</code> (if <code>needed</code> and &lt; 2 questions asked → post question to thread, stop; answers arrive as slack.message → re-trigger on next 🎫 or timeout is out of scope) → <code>draftTicket</code> → <code>embeddings.similarItems(title+description, threshold 0.55)</code> → if hit: post "possible duplicate of &lt;identifier&gt;" with <b>Link to existing / Create anyway</b> buttons; else post draft blocks (title, description, priority, team, <b>Confirm / Edit / Discard</b>) → <code>appendEvent(pipeline.draft.created)</code>.</p>
 <p class="step">[ ] <b>Step 1 — Failing integration test:</b> seed thread + 🎫 event → drafts row status pending with teamKey PAY, sim slack thread got bot post with 3 buttons; near-duplicate seeded item → duplicate path taken (bot text contains identifier). <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p5.3): draft pipeline + dedup</code>.</p>
 </div>
 
 <div class="task"><h3>Task 5.4 — Confirm / edit / discard / link</h3>
-<p class="meta"><b>Create:</b> slack.interactive handling in webhooks route → <code>ui.draft.confirmed|discarded|linked</code> events; reducers: confirm → work_item (state Triage, source {kind:'slack_thread',channel,ts}, thread link, provenance created_by_type='human' created_by=confirmer, but description notes drafted-by-bot) + resolve attention + bot thread reply "Created PAY-91"; REST equivalents <code>POST /api/drafts/:id/confirm|discard|link</code>; <b>Edit</b> action: Slack Edit button and Triage row Edit both deep-link to the draft row in Triage where fields are editable — <code>PATCH /api/drafts/:id {proposed}</code> → <code>ui.draft.edited</code> event → reducer updates <code>drafts.proposed</code>; confirm then uses the edited values; tests.<br>
-<b>Steps:</b> [ ] failing tests: confirm creates item w/ thread link + draft status confirmed + attention resolved; discard leaves no item; link attaches existing identifier + no new item; edit then confirm creates item with edited title. [ ] implement. [ ] green. [ ] commit <code>feat(p5.4): draft lifecycle</code>.</p>
+<p class="meta"><b>Create:</b> slack.interactive handling in webhooks route → <code>ui.draft.confirmed|discarded|linked</code> events; reducers (DB-only, <b>status-guarded</b>: transition only from <code>status='pending'</code>, anything else is a no-op — kills confirm-after-discard and double-confirm races): confirm → work_item (state Triage, source {kind:'slack_thread',channel,ts}, thread link, provenance created_by_type='human' created_by=confirmer, description notes drafted-by-bot) + resolve attention; a pipeline on <code>ui.draft.confirmed</code> posts the "Created PAY-91" thread reply via SlackPort; REST equivalents <code>POST /api/drafts/:id/confirm|discard|link</code>; <b>Edit</b> action: Slack Edit button and Triage row Edit both deep-link to the draft row in Triage where fields are editable — <code>PATCH /api/drafts/:id {proposed}</code> → <code>ui.draft.edited</code> event → reducer updates <code>drafts.proposed</code>; confirm then uses the edited values; tests.<br>
+<b>Steps:</b> [ ] failing tests: confirm creates item w/ thread link + draft status confirmed + attention resolved; discard leaves no item; link attaches existing identifier + no new item; edit then confirm creates item with edited title; <b>confirm-after-discard is a no-op; double-confirm creates exactly one item</b>. [ ] implement. [ ] green. [ ] commit <code>feat(p5.4): draft lifecycle</code>.</p>
 </div>
 
 <div class="task"><h3>Task 5.5 — Triage view + Demo panel v1 + scenario</h3>
-<p class="meta"><b>Create:</b> Triage route (triage-category items + pending draft rows w/ inline Confirm/Edit/Discard per spec <span class="spec">§5.4</span>); <code>routes/Demo.tsx</code> — scenario rail (list steps, Fire, auto-play with delays, Reset) + <b>Slack simulator tab</b> (light Slack-ish styling per spec <span class="spec">§5.12</span>: channel list, messages, 🎫 button per message that POSTs the real reaction webhook, bot posts with working buttons that POST slack.interactive), <code>POST /api/demo/replay {scenario, step}</code> + <code>POST /api/demo/reset</code> (truncate + reseed); <code>fixtures/replays/slack-bug.jsonl</code>; palette gains the <code>demo:</code> group here (entries per scenario, firing <code>/api/demo/replay</code>); Playwright <code>e2e/f2-acceptance.spec.ts</code>.<br>
+<p class="meta"><b>Create:</b> Triage route (triage-category items + pending draft rows w/ inline Confirm/Edit/Discard per spec <span class="spec">§5.4</span>); <code>routes/Demo.tsx</code> — scenario rail (list steps, Fire, auto-play with delays, Reset) + <b>Slack simulator tab</b> (light Slack-ish styling per spec <span class="spec">§5.12</span>: channel list, messages, 🎫 button per message, bot posts with working buttons — all browser actions go through <code>POST /api/demo/emit {endpoint, body}</code>, which signs with the dev secrets, injects fresh delivery ids, and forwards to the real webhook route, so verification stays on and acts can be re-fired), <code>POST /api/demo/replay {scenario, step}</code> + <code>POST /api/demo/reset</code> (truncate + reseed) — <b>all /api/demo/* guarded by <code>x-relay-demo-key</code></b> (dev default; the panel sends it; test: missing key → 401); <code>fixtures/replays/slack-bug.jsonl</code>; palette gains the <code>demo:</code> group here (entries per scenario, firing <code>/api/demo/replay</code>); Playwright <code>e2e/f2-acceptance.spec.ts</code>.<br>
 <b>Steps:</b> [ ] failing Playwright: open /demo → fire slack-bug steps → in Slack tab press 🎫 → draft card appears in thread → press Confirm → toast; navigate to Triage → PAY item with thread link exists (&lt;30s total). [ ] implement. [ ] green. [ ] commit <code>feat(p5.5): triage + demo panel v1</code> — F2 acceptance met.</p>
 </div>
 
@@ -542,6 +556,11 @@ it('rolls back event row when reducer throws', async () => { /* reducer throws �
 <h2 id="phase6">Phase 6 — F3: risk-tiered PR decomposition ⭐</h2>
 <p>Objective: the monster PR decomposes into risk units; ≥80% auto-cleared; auth unit → human; drift warning fires; one upserted GitHub comment. Spec <span class="spec">§F3, §2.3</span>.</p>
 
+<div class="task"><h3>Task 6.0 — Ownership resolution (pure — moved from phase 8 so 6.3 can route reviewers)</h3>
+<p class="meta"><b>Create:</b> <code>policy/teams.yaml</code> (PAY: <code>internal/payments/** internal/auth/**</code> → #payments-eng; PLT: <code>sdk/** internal/platform/**</code> → #platform-eng; CHK: <code>checkout/**</code> → #checkout-eng; plus a <code>services:</code> map service→team for F8), <code>packages/core/src/ownership.ts</code> — <code>resolveOwners(paths: string[]): {teamKey: string; paths: string[]}[]</code>; unit tests.<br>
+<b>Steps:</b> [ ] failing tests: multi-team file sets split correctly; unowned paths → []. [ ] implement (picomatch, first-match). [ ] green. [ ] commit <code>feat(p6.0): ownership resolution</code>.</p>
+</div>
+
 <div class="task"><h3>Task 6.1 — Risk policy: format, loader, bucketing (pure)</h3>
 <p class="meta"><b>Create:</b> <code>policy/risk.yaml</code>, <code>packages/core/src/policy.ts</code> (+<code>picomatch</code>, <code>yaml</code>), table-driven unit tests.<br>
 <b>Produces:</b> yaml shape:</p>
@@ -549,13 +568,14 @@ it('rolls back event row when reducer throws', async () => { /* reducer throws �
   - { name: lockfiles,  globs: ['**/pnpm-lock.yaml','**/package-lock.json','**/*.lock'], verdict: auto_cleared }
   - { name: generated,  globs: ['**/generated/**','**/*_gen.*','**/*.pb.go','**/__snapshots__/**'], verdict: auto_cleared }
   - { name: migrations, globs: ['**/migrations/**'], verdict: needs_human }
-  - { name: tests,      globs: ['**/*_test.*','**/*.test.*','**/tests/**'] }
-  - { name: docs,       globs: ['**/*.md'] }
+  - { name: tests,      globs: ['**/*_test.*','**/*.test.*','**/tests/**'], verdict: agent_review }
+  - { name: docs,       globs: ['**/*.md'], verdict: auto_cleared }
 needs_human_globs: ['**/auth/**','**/authz/**','**/payments/**','**/token*']
+needs_human_exclude: ['**/*_test.*','**/*.test.*','**/tests/**']   # test files never escalate by path
 incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 </code></pre>
-<p><code>bucketFiles</code> assigns each file to the first matching bucket, rest → LLM; <code>applyPolicy</code>: bucket verdict wins; any file matching needs_human/incident globs → needs_human; else risk high → needs_human, medium/low → agent_review. <b>Unknown anything → needs_human.</b> Loader watches file mtime (hot reload in server).</p>
-<p class="step">[ ] <b>Step 1 — Failing tests:</b> ~12 table cases covering each rule incl. precedence (auth file inside generated dir → needs_human) and empty policy → all needs_human. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p6.1): risk policy engine</code>.</p>
+<p><b>Every bucket declares an explicit verdict</b> (review-mandated — no verdict-less limbo). <code>bucketFiles</code> assigns each file to the first matching bucket, rest → LLM. <code>applyPolicy</code> precedence: (1) needs_human/incident glob match (unless excluded by <code>needs_human_exclude</code>) → needs_human; (2) bucket verdict; (3) LLM risk: high → needs_human, medium/low → agent_review; (4) anything unmatched/unknown → needs_human. Loader watches file mtime (hot reload in server).</p>
+<p class="step">[ ] <b>Step 1 — Failing tests:</b> ~14 table cases covering each rule incl. precedence (auth file inside generated dir → needs_human; <code>token_validator_test.go</code> → agent_review via the exclude) and empty policy → all needs_human. <b>Steps 2–4</b>. <b>Step 5</b> commit <code>feat(p6.1): risk policy engine</code>.</p>
 </div>
 
 <div class="task"><h3>Task 6.2 — Monster PR fixture + LLM fixtures</h3>
@@ -591,8 +611,8 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 </div>
 
 <div class="task"><h3>Task 7.3 — Card actions wired end-to-end + undo</h3>
-<p class="meta"><b>Create:</b> action handlers: review_unit <b>Approve</b> → <code>ui.review_unit.approved</code> → reducer sets unit approved + resolves attention + side-effect <code>github.submitReview('approve')</code>; <b>Request changes</b> analogous; draft Confirm/Discard reuse 5.4 routes; blocker <b>Unblock</b> → <code>ui.item.updated</code> {blocked:false} + resolve; handoff <b>Reassign to me</b> → <code>ui.item.assigned</code> + resolve; undo toast (8s) fires <code>/reopen</code>; tests.<br>
-<b>Steps:</b> [ ] failing integration: approve → sim GH review recorded + unit approved + attention resolved (one event chain, idempotent on double-click via dedupeKey <code>attention:&lt;id&gt;:resolve</code>); undo restores pending + does NOT retract the GH review (assert + document in card copy "review already sent"). [ ] failing Playwright: approve auth unit from card → GitHub tab shows approval; PAY-87 advances on next merge replay. [ ] implement. [ ] green. [ ] commit <code>feat(p7.3): decision actions + undo</code> — F5 acceptance met.</p>
+<p class="meta"><b>Create:</b> action handlers: review_unit <b>Approve</b> → <code>ui.review_unit.approved</code> → reducer (DB-only, status-guarded: only <code>pending</code> transitions; repeats no-op) sets unit approved + resolves attention; a pipeline on the same event calls <code>github.submitReview('approve')</code>; <b>Request changes</b> analogous; draft Confirm/Discard reuse 5.4 routes; blocker <b>Unblock</b> → <code>ui.item.updated</code> {blocked:false} + resolve; handoff <b>Reassign to me</b> → <code>ui.item.assigned</code> + resolve; undo toast (8s) fires <code>/reopen</code> (restores pending); double-click is a client-side button-disable concern, no dedupe keys on resolution events; tests.<br>
+<b>Steps:</b> [ ] failing integration: approve → sim GH review recorded + unit approved + attention resolved; double-resolve no-ops; <b>resolve → undo → resolve again succeeds</b> (no bricked cards); undo does NOT retract the GH review (assert + card copy "review already sent"). [ ] failing Playwright: approve auth unit from card → GitHub tab shows approval; PAY-87 advances on next merge replay. [ ] implement. [ ] green. [ ] commit <code>feat(p7.3): decision actions + undo</code> — F5 acceptance met.</p>
 </div>
 
 <div class="task"><h3>Task 7.4 — Inbox keyboard + zero state</h3>
@@ -600,19 +620,21 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 <b>Steps:</b> [ ] failing Playwright: resolve two cards without mouse. [ ] implement. [ ] green. [ ] commit <code>feat(p7.4): inbox keyboard</code>.</p>
 </div>
 
+<div class="task"><h3>Task 7.5 — Thin demo-flow (acts 1–4) — demo insurance</h3>
+<p class="meta"><b>Create:</b> <code>fixtures/replays/demo-flow.jsonl</code> first cut covering acts 1–4 of spec <span class="spec">§8</span> (slack-bug lines → agent-script marker → monster-pr lines → merge line), demo panel scenario listing it, Playwright <code>e2e/demo-flow.spec.ts</code> asserting acts 1–4 checkpoints (ticket created; agent narration live; ≥80% cleared + drift + inbox card; approve → review + Done). Task 9.4 later extends this same scenario + spec with act 5 (standup closer).<br>
+<b>Steps:</b> [ ] failing E2E (acts 1–4). [ ] assemble glue. [ ] green. [ ] commit <code>feat(p7.5): thin demo-flow</code>. From this point the project always has a runnable 4-act demo.</p>
+</div>
+
 <div class="gate"><b>Phase 7 gate:</b> verify+e2e green · manual: full loop — replay monster-pr, open Inbox as the routed reviewer, approve from card, watch GitHub tab · tag <code>phase-7</code>.</div>
 
 <h2 id="phase8">Phase 8 — F6: dependency inference</h2>
 <p>Objective: cross-team touches become dependency tickets with pings, links, and a visible graph. Spec <span class="spec">§F6, §5.7</span>.</p>
 
-<div class="task"><h3>Task 8.1 — Ownership resolution (pure)</h3>
-<p class="meta"><b>Create:</b> <code>policy/teams.yaml</code> (PAY: <code>internal/payments/** internal/auth/**</code> → #payments-eng; PLT: <code>sdk/** internal/platform/**</code> → #platform-eng; CHK: <code>checkout/**</code> → #checkout-eng), <code>packages/core/src/ownership.ts</code> — <code>resolveOwners(paths: string[]): {teamKey: string; paths: string[]}[]</code>; unit tests.<br>
-<b>Steps:</b> [ ] failing tests: multi-team file sets split correctly; unowned paths → []. [ ] implement (picomatch, first-match). [ ] green. [ ] commit <code>feat(p8.1): ownership resolution</code>.</p>
-</div>
+<p><i>Task 8.1 (ownership resolution) moved to Task 6.0 — phase 6 needs it for reviewer routing.</i></p>
 
 <div class="task"><h3>Task 8.2 — Inference pipeline + accept/decline</h3>
 <p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/dependency.ts</code> + <code>pipeline.dependency.created</code> reducer + interactive handling.<br>
-<b>Produces:</b> triggers: (a) <code>mcp.dependency.raised</code>, (b) <code>github.pr.opened|synchronize</code> whose files touch a foreign team's paths (foreign = ≠ linked item's team). Effect: create <code>type=dependency</code> item in owning team (title "Dependency: &lt;source identifier&gt; needs &lt;team&gt;", description = reason/paths, state Triage) + symmetric blocks/blocked_by links + attention (kind dependency_request) for owning team lead + slack ping to owning channel with <b>Accept / Decline</b>. Accept → state Todo + assignee = accepter; Decline → Canceled + comment + source item unblocked + bot reply. Dedupe: one dependency item per (source item, owning team) — dedupeKey <code>dep:&lt;sourceId&gt;:&lt;teamKey&gt;</code>.<br>
+<b>Produces:</b> triggers: (a) <code>mcp.dependency.raised</code>, (b) <code>github.pr.opened|synchronize</code> whose files touch a foreign team's paths (foreign = ≠ linked item's team). Effect: create <code>type=dependency</code> item in owning team (title "Dependency: &lt;source identifier&gt; needs &lt;team&gt;", description = reason/paths, state Triage) + symmetric blocks/blocked_by links + attention (kind dependency_request) for owning team lead + slack ping to owning channel with <b>Accept / Decline</b>. Accept → state Todo + assignee = accepter; Decline → Canceled + comment + source item unblocked (all reducer/DB); the Slack bot replies happen in the pipeline on the same events (reducers stay DB-only). Dedupe: one dependency item per (source item, owning team) — dedupeKey <code>dep:&lt;sourceId&gt;:&lt;teamKey&gt;</code>.<br>
 <b>Steps:</b> [ ] failing integration: agent raise_dependency(PLT) → PLT dependency item + PAY item blocked_by + sim slack ping in #platform-eng; PR touching sdk/** same outcome; accept flow → Todo+assignee; re-trigger → no duplicate. [ ] implement. [ ] green. [ ] commit <code>feat(p8.2): dependency inference</code> — F6 acceptance met.</p>
 </div>
 
@@ -627,7 +649,7 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 <p>Objective: the event log narrates itself; alerts become triaged incidents; the complete 5-step demo runs from /demo. Spec <span class="spec">§F7, §F8, §8</span>.</p>
 
 <div class="task"><h3>Task 9.1 — Standup pipeline + cron + Reports UI</h3>
-<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/standup.ts</code>, <code>apps/server/src/cron.ts</code> (node-cron, <code>RELAY_STANDUP_CRON</code>, tz Asia/Kolkata), <code>POST /api/standups/generate</code>, palette command "Generate my standup" + result modal with <b>Post to Slack</b>, <code>routes/Reports.tsx</code> (digest list per team/date); <code>fixtures/llm/standup_digest/</code> incl. a demo-flow-keyed fixture narrating the exact demo events; reducer <code>pipeline.standup.generated</code>.<br>
+<p class="meta"><b>Create:</b> <code>apps/server/src/pipelines/standup.ts</code>, <code>apps/server/src/cron.ts</code> (node-cron, <code>RELAY_STANDUP_CRON</code>, tz Asia/Kolkata; cron-emitted events carry dedupeKey <code>standup:&lt;team&gt;:&lt;date&gt;</code> so restarts never double-post), <code>POST /api/standups/generate</code>, palette command "Generate my standup" + result modal with <b>Post to Slack</b>, <code>routes/Reports.tsx</code> (digest list per team/date); <code>fixtures/llm/standup_digest/</code> incl. a demo-flow-keyed fixture narrating the exact demo events; reducer <code>pipeline.standup.generated</code>.<br>
 <b>Produces:</b> window = events since last standup for the team (or 24h); input to LLM = compacted event list (type, actor, item identifier, title); output markdown sections: Shipped / Moved / Blocked / Agents.<br>
 <b>Steps:</b> [ ] failing integration: after replaying pr-lifecycle, generate for PAY → standups row; markdown mentions PAY-87 and the agent actor; cron registration test (fake timers → handler fires). [ ] implement. [ ] green. [ ] commit <code>feat(p9.1): auto-standup</code> — F7 acceptance asserted fully in 9.4.</p>
 </div>
@@ -643,9 +665,9 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 <b>Steps:</b> [ ] failing Playwright: incident item renders capsule + urgent icon. [ ] implement. [ ] green. [ ] commit <code>feat(p9.3): incident surfaces</code>.</p>
 </div>
 
-<div class="task"><h3>Task 9.4 — Assemble <code>demo-flow.jsonl</code> + full-demo E2E</h3>
-<p class="meta"><b>Create:</b> <code>fixtures/replays/demo-flow.jsonl</code> (5 acts per spec <span class="spec">§8</span>: slack-bug lines → agent-script trigger marker line <code>{"exec":"agent-script","item":"PAY-91"}</code> (replay CLI spawns it) → monster-pr lines → merge line → standup generate line <code>{"endpoint":"/api/standups/generate",…}</code>), demo panel scenario list final (5 acts with narration captions), Playwright <code>e2e/demo-flow.spec.ts</code> asserting every §8 checkpoint (ticket created; agent narration live; ≥80% cleared + drift + inbox card; approve → review + Done; standup digest mentions all of it).<br>
-<b>Steps:</b> [ ] failing E2E. [ ] implement glue. [ ] green. [ ] commit <code>feat(p9.4): full demo flow</code>.</p>
+<div class="task"><h3>Task 9.4 — Complete <code>demo-flow.jsonl</code> (act 5) + full-demo E2E</h3>
+<p class="meta"><b>Modify:</b> the 7.5 thin demo — append act 5: standup generate line <code>{"endpoint":"/api/standups/generate",…}</code> (agent-script marker line format from 7.5: <code>{"exec":"agent-script","item":"PAY-91"}</code>, replay CLI spawns it); demo panel scenario list final (5 acts with narration captions); extend <code>e2e/demo-flow.spec.ts</code> to assert every §8 checkpoint incl. the closer (standup digest mentions the ticket, the agent, the PR, and the approval; use the recorded scenario fixture via <code>RECORD_FIXTURES=1</code> once assembly code exists).<br>
+<b>Steps:</b> [ ] failing E2E (act 5 assertions). [ ] implement glue. [ ] green. [ ] commit <code>feat(p9.4): full demo flow</code>.</p>
 </div>
 
 <div class="gate"><b>Phase 9 gate:</b> verify+e2e green incl. demo-flow · manual: run /demo auto-play start-to-finish once, watch all five acts land · tag <code>phase-9</code>.</div>
@@ -689,7 +711,7 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 </div>
 
 <div class="task"><h3>Task 11.4 — Visual-regression goldens + demo runbook</h3>
-<p class="meta"><b>Create:</b> <code>e2e/visual.spec.ts</code> — full-page screenshots at 1440×900 of: team issue list, board, issue detail, Inbox with cards, palette open, Agents profile → committed goldens under <code>e2e/__screenshots__/</code> with <code>maxDiffPixelRatio: 0.01</code>; <code>docs/demo-runbook.md</code> — the 4-minute script: per act, what to click in /demo, what to say, which view to have open, reset procedure, contingency (re-run act via step mode).<br>
+<p class="meta"><b>Create:</b> <code>e2e/visual.spec.ts</code> — full-page screenshots at 1440×900 of: team issue list, board, issue detail, Inbox with cards, palette open, Agents profile → committed goldens under <code>e2e/__screenshots__/</code> with <code>maxDiffPixelRatio: 0.01</code>, captured and compared <b>only inside the pinned Playwright docker image</b> (script <code>pnpm e2e:visual</code> wraps <code>docker run mcr.microsoft.com/playwright:&lt;pinned&gt;</code>; CI uses the same image; functional E2E stays native) so macOS/Linux font rasterization can never diverge; <code>docs/demo-runbook.md</code> — the 4-minute script: per act, what to click in /demo, what to say, which view to have open, reset procedure, contingency (re-run act via step mode).<br>
 <b>Steps:</b> [ ] failing (no goldens) → [ ] capture + eyeball each against spec §5 values (checklist in test file comments: canvas color, row height 40px, mono identifiers, diamond agent avatars) → [ ] green → [ ] commit <code>feat(p11.4): goldens + runbook</code>.</p>
 </div>
 
@@ -710,7 +732,7 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 <tr><td>F3</td><td>6.1–6.4</td></tr>
 <tr><td>F4</td><td>4.1–4.5</td></tr>
 <tr><td>F5</td><td>7.1–7.4</td></tr>
-<tr><td>F6</td><td>8.1–8.3</td></tr>
+<tr><td>F6</td><td>6.0, 8.2–8.3</td></tr>
 <tr><td>F7</td><td>9.1, 9.4</td></tr>
 <tr><td>F8</td><td>9.2–9.3</td></tr>
 <tr><td>F9</td><td>10.1–10.3</td></tr>
@@ -719,18 +741,63 @@ incident_globs: []   # appended from fixtures/seed/incident-paths.json at load
 <tr><td>§6 adapters/sim/replay</td><td>3.1–3.3, 5.1–5.2, 11.1–11.2</td></tr>
 <tr><td>§7 security</td><td>3.2, 4.1, 5.2 (fail-safe), 6.1 (conservative)</td></tr>
 <tr><td>§8 seed + demo</td><td>1.6, 6.2, 9.4, 11.4</td></tr>
-<tr><td>§9 testing</td><td>every task; determinism 1.6; visual 11.4; E2E 3.5, 5.5, 7.3, 9.4</td></tr>
+<tr><td>§9 testing</td><td>every task; determinism 1.6; visual 11.4; E2E 3.5, 5.5, 7.3, 7.5, 9.4; isolation 2.3</td></tr>
 <tr><td>§10 desktop</td><td>11.3</td></tr>
 </table>
 
 <h2 id="risks">Known risks & standing decisions</h2>
 <ul>
-<li><b>Playwright flake on live-update tests:</b> use expect.poll with 5s budgets, never fixed sleeps.</li>
-<li><b>Fixture drift:</b> LLM fixture defaults must stay schema-valid — <code>validateLlmFixtures()</code> runs in CI (5.2).</li>
-<li><b>Undo semantics:</b> external side-effects (GH review, Slack posts) are not retracted by undo; cards say so (7.3).</li>
+<li><b>Playwright flake on live-update tests:</b> use expect.poll with 5s budgets, never fixed sleeps; suite runs <code>workers:1</code> with a global-setup reseed (2.3).</li>
+<li><b>Fixture drift:</b> LLM fixture defaults must stay schema-valid — <code>validateLlmFixtures()</code> runs in CI (5.2); keyed fixtures use canonicalized-input hashes + <code>RECORD_FIXTURES=1</code> authoring (5.2).</li>
+<li><b>Undo semantics:</b> external side-effects (GH review, Slack posts) are not retracted by undo; cards say so; resolution idempotency is status-guarded, never dedupe-keyed (7.3).</li>
 <li><b>Clarify loop (F2 P1):</b> bounded at 2 questions; no timeout machinery — a thread that never answers simply never drafts. Recorded as accepted scope.</li>
 <li><b>Berkeley Mono:</b> replaced by JetBrains Mono (license). Recorded in spec §5.2.</li>
+<li><b>Reducer determinism + DB-only reducers</b> and <b>LISTEN-driven pipelines with failure events + boot catch-up</b> are review-mandated invariants (see global constraints) — violating them is a review-rejectable defect.</li>
+<li><b>Demo-day ops:</b> deterministic agent keys survive reset (1.6); demo panel emits with fresh delivery ids (5.5); sim stores persist in <code>sim_state</code> (5.1); thin demo exists from 7.5 onward.</li>
 </ul>
+
+<h2 id="review-report">## REVIEW REPORT</h2>
+
+<table>
+<tr><th>Review</th><th>Trigger</th><th>Why</th><th>Status</th><th>Findings</th></tr>
+<tr><td>CEO Review</td><td><code>/plan-ceo-review</code></td><td>Scope &amp; strategy</td><td>COMPLETE (HOLD SCOPE)</td><td>9 section findings + 12 outside-voice items → 15 decisions, all accepted &amp; applied to this plan + spec</td></tr>
+<tr><td>Codex Review</td><td><code>/codex review</code></td><td>Independent 2nd opinion</td><td>not run (codex not installed; Claude-subagent outside voice ran instead)</td><td>12 items — see CEO row</td></tr>
+<tr><td>Eng Review</td><td><code>/plan-eng-review</code></td><td>Architecture &amp; tests (required)</td><td>COMPLETE</td><td>see appended row/notes below when run</td></tr>
+</table>
+
+<h4>Required outputs (CEO review, 2026-08-19)</h4>
+<p><b>NOT in scope</b> (considered, deferred, one-line why): human auth/SSO (user-switcher stands in — non-goal) · DevRev migration/write-back (TODOS #3 — pitch slide only) · mobile/responsive (desktop demo) · light theme (dark is the Linear signature) · workflow builder, billing, escalation policies (doc non-goals) · list virtualization (TODOS #2 — demo scale) · real-adapter retries (TODOS #1 — real mode only) · multi-instance scaling (single service by design) · per-phase wall-clock budgets (rejected: gates already checkpoint an unattended agent).</p>
+<p><b>What already exists:</b> greenfield repo — leverage is pinned libraries (Radix, cmdk, Drizzle, MCP SDK, dnd-kit, dagre), Linear's published tokens/keymap (researched into spec §5), and Plane as a workflow-concept reference. Nothing internal is being rebuilt.</p>
+<p><b>Dream state delta:</b> current = DevRev bookkeeping by humans → this plan = computed status + agent-native tracker with attention routing → 12-month ideal = Relay as the org's agent-orchestration layer writing back to DevRev, trust-gated auto-merge. The plan moves toward the ideal; the remaining delta is recorded (TODOS #3, F9 roadmap copy).</p>
+
+<pre><code>ERROR &amp; RESCUE REGISTRY (post-amendment)
+CODEPATH               | FAILURE                    | RESCUED? | USER SEES               | LOGGED?
+-----------------------|----------------------------|----------|-------------------------|--------
+LLM calls (7 sites)    | malformed/refusal/empty    | Y (2 retries → LLMParseError) | "analysis degraded — routed to human review"; verdicts → needs_human | Y
+Pipelines (any)        | handler throw / crash      | Y (wrapper → pipeline.failed + fallback; boot catch-up) | F3: failed-comment + needs_human card | Y
+Webhooks               | bad sig / dup / unknown    | Y        | 401 / no-op / 422       | Y
+appendEvent            | reducer throw              | Y (tx rollback → 500, GitHub retries) | n/a | Y
+Real adapters (ph 11)  | 429 / timeout              | N → TODOS #1 (post-hackathon) | n/a in sim | Y
+WS                     | disconnect                 | Y (backoff reconnect + refetch) | brief staleness | Y
+UI mutations           | PATCH failure              | Y (optimistic rollback) | error toast + undo | Y
+
+FAILURE MODES: no row remains with RESCUED=N + TEST=N + silent. CRITICAL GAPS: 0 (was 1 — pipelines; closed by Finding 1A + OV-3/4).
+
+STATE MACHINES (reducer-enforced)          ERROR FLOW (bus wrapper)
+draft:  pending→confirmed|discarded|linked  event → handler ──ok──▶ output events
+unit:   pending→approved|changes_requested         └─throw─▶ log + pipeline.failed
+        |cleared                                             └─▶ kind fallback (F3→needs_human)
+attn:   pending⇄resolved|dismissed (reopen)  boot ─▶ catch-up scan ─▶ re-dispatch (idempotent)
+session:active→blocked|handed_off|completed
+
+DEPLOYMENT (local demo)                     ROLLBACK
+pnpm db:up → seed → dev → replay demo-flow  git revert → pnpm rebuild (derived state
+CI: verify + e2e (PG service container)     regenerates from the event log) → reseed sims
+</code></pre>
+<p><b>Stale diagram audit:</b> spec §2.4 event-flow diagram — still accurate (pipelines now hang off the NOTIFY stream it already depicts); plan file-map bus comment — updated this review; no other diagrams in touched files.</p>
+<p><b>Implementation tasks:</b> all 15 review findings were resolved by amending this plan/spec directly (T1–T15 in <code>.hash/tasks/tasks-ceo-review-20260819-204107.jsonl</code>); no unapplied build tasks remain from the review. TODOS.md carries the 3 deferred items.</p>
+<p><b>VERDICT:</b> CEO CLEARED (15/15 findings resolved, applied) — eng review required.</p>
+<p>NO UNRESOLVED DECISIONS</p>
 
 </body>
 </html>

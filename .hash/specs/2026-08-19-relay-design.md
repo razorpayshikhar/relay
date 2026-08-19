@@ -94,7 +94,12 @@ appendEvent(tx, {source, type, actorType, actorId, payload, dedupeKey?, via}) �
 - **Rebuild:** `pnpm rebuild` truncates all derived tables and replays the event log through the reducers. A test asserts byte-identical derived state after rebuild. This command is demoable ("delete the cache, the truth survives").
 - Events carry `via: 'live' | 'replay'` so the demo panel can badge replayed traffic; reducers ignore `via`.
 
-Pipelines (F2/F3/F6/F7/F8) are **async post-commit reactions** to events (in-process listener on the NOTIFY stream + direct dispatch). Pipeline outputs re-enter through `appendEvent` with `source='system'`, `actor_type='system'` (e.g. `pipeline.review.completed`). LLM latency therefore never blocks event ingestion.
+Pipelines (F2/F3/F6/F7/F8) are **async reactions dispatched from the server's `LISTEN relay_events` stream** (fetch event by `seq`), so appends from *any* process — the server, the stdio MCP binary, a script — trigger them. Pipeline outputs re-enter through `appendEvent` with `source='system'`, `actor_type='system'` (e.g. `pipeline.review.completed`). LLM latency therefore never blocks event ingestion.
+
+Two hard boundaries (review-mandated):
+
+- **Reducers are deterministic and DB-only.** Row IDs are pre-generated at append time and carried in the event payload (never `gen_random_uuid()` in a reducer); identifiers are allocated at append time into the payload; all reducer-written timestamps come from `event.created_at`, never wall clock; reducers never call adapters. Every adapter side-effect (GitHub comment/review, Slack post) lives in a pipeline keyed on the same event. `rebuild` replays **reducers only** (never pipelines) and resets derived counters (`teams.next_issue_number`, `agents.trust_score/stats`) before replay — this is what makes rebuild byte-identical and side-effect-free.
+- **Pipelines fail loudly.** Every handler is wrapped: on throw → structured log + `pipeline.failed` event + kind-specific fallback (F3: comment becomes "analysis failed — routed to human review" + needs_human attention). On boot, a catch-up scan re-dispatches trigger events whose output events are missing (idempotent via dedupe keys); cron-emitted events carry dedupe keys (`standup:<team>:<date>`).
 
 ### 2.4 Event flow
 
@@ -171,6 +176,8 @@ attention_items   id · user_id · kind enum(review_unit|draft_confirm|agent_blo
 
 standups          id · team_id · date · body text (markdown) · posted_to_slack bool · created_at
 deploys           id · service · sha · title · deployed_at · pr_ref jsonb?      (seeded fixture data)
+sim_state         id · kind enum(slack_channel|github_pr) · key text uq-per-kind · state jsonb
+                  · updated_at        (sim adapters persist here; survives restarts; wiped by demo reset)
 ```
 
 `activities` and `comments` are derived (reducer-written) so the timeline rebuilds from the log. Sub-issues use `parent_id`; dependencies (F6) are `work_items` with `type='dependency'` plus `blocks/blocked_by` links — no separate table.
@@ -208,6 +215,7 @@ Payload schemas live in `packages/shared` (zod). Every type has exactly one redu
 | `pipeline.draft.created` | F2 | insert `drafts`; attention item (draft_confirm) | — |
 | `pipeline.dependency.created` | F6 | create dependency work_item + symmetric links + attention + activity both sides | — |
 | `pipeline.standup.generated` | F7 | insert `standups` | — |
+| `pipeline.failed` | bus wrapper | activity/log record of the failure | kind-specific fallback (F3 → needs_human) |
 | `alert.fired` | webhook `/webhooks/alerts` | — | F8 |
 | `pipeline.incident.triaged` | F8 | create incident work_item + triage activity + attention (on-call) | — |
 
@@ -436,7 +444,7 @@ Shortcut overlay (`?`): categorized grid, keys rendered as mono keycaps.
 
 Deliberately **not** Linear-styled (it plays "the outside world"; light, recognizable Slack/GitHub aesthetics):
 
-- Left rail: scenario picker (demo-flow · monster-pr · slack-bug · incident) + step list with "Fire" buttons and auto-play (with per-step delay) — each step POSTs the recorded webhook(s) to the local server (signed).
+- Left rail: scenario picker (demo-flow · monster-pr · slack-bug · incident) + step list with "Fire" buttons and auto-play (with per-step delay) — each step goes through `POST /api/demo/emit {endpoint, body}`, a server-side signer/forwarder (the browser never holds signing secrets), with fresh delivery ids per run so acts can be re-fired.
 - Right: tabs — **Slack simulator**: `#payments-eng` / `#incidents` channel UI (messages, 🎫 reaction button on each message, Relay bot posts render Block-Kit-ish with working Confirm/Edit/Discard buttons → post `slack.interactive` webhooks) · **GitHub simulator**: PR page (title, branch, ±stats, files list, Relay's analysis comment rendered as GitHub-flavored markdown, review status) — reflects sim-adapter side-effects live via WS.
 - Reset button: wipe DB → reseed → ready in < 5s.
 
@@ -450,7 +458,7 @@ Each port in `packages/adapters` has a `sim` and a `real` implementation selecte
 |---|---|---|---|
 | `GitHubPort` | `getDiff(repo, pr)` · `upsertComment(repo, pr, marker, body)` · `submitReview(repo, pr, verdict, body)` | in-memory repo/PR store fed by fixtures + replay; side-effects visible in `/demo` GitHub tab | GitHub App: octokit, installation auth |
 | `SlackPort` | `postMessage(channel, blocks, thread_ts?)` · `fetchThread(channel, ts)` · `addReaction` | in-memory channels + threads from fixtures; renders in `/demo` Slack tab | Slack Web API |
-| `LLMPort` | `draftTicket` · `decomposeDiff` · `reviewUnit` · `driftCheck` · `standupDigest` · `triageIncident` · `clarify` | fixture provider: `fixtures/llm/{callsite}/{sha256(input) | 'default'}.json` — falls back to callsite default so unseen inputs still work deterministically | Anthropic SDK, model from `RELAY_LLM_MODEL` (default `claude-sonnet-5`), strict JSON schema, zod-validated, 2 retries then **degrade to needs_human** |
+| `LLMPort` | `draftTicket` · `decomposeDiff` · `reviewUnit` · `driftCheck` · `standupDigest` · `triageIncident` · `clarify` | fixture provider: `fixtures/llm/{callsite}/{sha256(canonicalized input) | 'default'}.json` — inputs canonicalized before hashing (ids/seq/timestamps stripped) so keys survive reseeds; `RECORD_FIXTURES=1` writes the keyed file from a live run; falls back to callsite default so unseen inputs still work deterministically | Anthropic SDK, model from `RELAY_LLM_MODEL` (default `claude-sonnet-5`), strict JSON schema, zod-validated, 2 retries then **degrade to needs_human** |
 | `EmbeddingsPort` | `similar(text, corpus) → [{id, score}]` | `pg_trgm` similarity SQL | optional vector API (roadmap; interface only) |
 
 - **Inbound webhooks** are real Fastify routes with signature verification always on (`GITHUB_WEBHOOK_SECRET`, `SLACK_SIGNING_SECRET` — dev defaults in `.env.example`); the **replay CLI signs its posts** with the same secrets, so sim and real share one code path.
@@ -466,6 +474,8 @@ Each port in `packages/adapters` has a `sim` and a `real` implementation selecte
 - Webhook HMAC verification on (GitHub `X-Hub-Signature-256`, Slack signing v2) even in sim mode.
 - `risk.yaml` conservative defaults; changes to it are logged as events.
 - No secrets in the repo; `.env.example` documents every variable.
+- Demo endpoints (`/api/demo/*`) are destructive/privileged: guarded by `x-relay-demo-key` (dev default in `.env.example`; the demo panel sends it) and the server binds `127.0.0.1` by default.
+- User/LLM-sourced markdown renders escaped: react-markdown without `rehype-raw`, no `dangerouslySetInnerHTML` for untrusted content — regression-tested with an injection fixture.
 
 ---
 
