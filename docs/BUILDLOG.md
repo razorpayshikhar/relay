@@ -139,3 +139,82 @@ the plan and the task instructions.
   exists and is capable of running them, but no one recorded scenario files, since the backend demo-flow test
   drives the same acts directly. Recording these would let the `/demo` panel (also not built) replay the
   scenario visually.
+
+## Phase 2 UI — DONE (this session, 2026-08-19 continued)
+
+Built the minimum Linear-styled UI against the real running server (`apps/server` on :4000), closing the
+biggest gap flagged above. No new frontend dependencies added (no react-router, no state library) — a ~30-line
+hash router (`apps/web/src/lib/router.tsx`) and plain `fetch`/`useState`/`useEffect` polling, in keeping with
+"move fast, don't gold-plate" for a hackathon demo.
+
+**Built, in priority order:**
+
+1. **`/demo` control panel** (`apps/web/src/routes/DemoPanel.tsx`) — Slack simulator (post message, react 🎫)
+   and GitHub simulator (open/merge/close PR) columns side by side, both calling the real `/api/demo/emit`
+   (which re-signs and forwards to `/webhooks/*`). A "quick-create ticket" control (`POST /api/items`) was
+   added inside the GitHub column — see deviation below, it's load-bearing for the demo to actually work.
+   A live feed at the bottom polls `GET /api/events` (new route, see below) every 2s and narrates event
+   type/actor/payload — the practical fallback flagged in the phase-2 note, since `/ws` only fans out
+   same-process commits and REST/webhook writes into a *different* server process (there is only one process
+   here, so `/ws` would technically work same-process, but polling is simpler for a control panel that also
+   needs to show sim_state, which isn't event-shaped anyway).
+2. **Issue list** (`IssueList.tsx`) — grouped by workflow state (ordered by category: triage → unstarted →
+   started → completed → canceled), polls `/api/items` every 4s. Linear-style row: identifier, title,
+   priority pill, assignee/delegate avatar (delegate takes visual precedence — square badge vs. round).
+3. **Issue detail** (`IssueDetail.tsx`) — description, links, review units (name/risk/verdict/status), a merged
+   activity+comment feed sorted by time, and a working comment form (`POST /api/items/:id/comments`).
+4. **Inbox** (`Inbox.tsx`) — polls `/api/inbox` and renders attention_items with
+   kind-specific actions: `draft_confirm` → confirm/discard against the existing `/api/drafts/:id/*` routes;
+   `review_unit` → approve/request-changes against a **new** route (see below); everything else → generic
+   resolve/dismiss against the existing `/api/attention/:id/*` routes.
+5. Board view and cmd+k palette — cut, per the task's explicit "cut first if squeezed" instruction and time
+   budget; not attempted.
+
+**Backend additions (small, required to make the UI's actions do something real):**
+
+- `GET /api/events?since=<seq>` (`apps/server/src/routes/api.ts`) — tails the raw `events` log. Didn't exist;
+  needed for the demo panel's live feed and is generally useful for any future UI polling need.
+- `POST /api/review-units/:id/approve` and `/request-changes` (same file) — didn't exist. The only pre-existing
+  route for attention items, `POST /api/attention/:id/resolve`, just flips `attention_items.status`; it does
+  *not* emit `ui.review_unit.approved`, so it never reaches the `inbox.ts` pipeline that actually submits the
+  GitHub review. Without this route, the Inbox's "Approve" button would be a no-op fake button. Verified this
+  now drives the real side effect: approving in the browser produced a real `submitReview` call visible in
+  `sim_state` (`{"verdict":"approve","body":"Unit \"auth\": ..."}`).
+- `POST /api/demo/slack/message` (`apps/server/src/routes/demo.ts`) — didn't exist. There is no webhook path
+  that seeds a Slack message into `sim_state` (the `slack.message` webhook event is recorded but no
+  reducer/pipeline writes it into `sim_state`); only `adapters.slack.postMessage` does, and only pipelines call
+  that directly (e.g. posting Relay's own draft reply). The demo-flow integration test gets away with this by
+  calling `adapters.slack.postMessage` directly in test code, bypassing the API entirely — a UI can't do that.
+  This route exposes the same direct adapter call over HTTP, guarded by the same demo key, purely so the demo
+  panel's "post message" button has something for a subsequent 🎫 reaction to `fetchThread()` against.
+
+**Deviations / gotchas found while wiring the UI to the real server (all fixed, noted for whoever demos next):**
+
+- **`POST /api/demo/reset` truncates `work_items` too** (it truncates almost everything, `cascade`). Clicking
+  "Reset demo" in the panel wipes the seeded PAY-1..4/PLT-1..3/CHK-1..3 tickets along with sim state — it does
+  *not* reseed them. If the monster-PR / decomposition step (Act 3) needs to reference an existing ticket by
+  identifier (the F3 pipeline in `apps/server/src/pipelines/review.ts` only creates a reviewer attention item
+  if it can resolve a `TEAM-N` ref in the PR title/branch/body to a real `work_items` row — a non-existent ref
+  silently skips that step with no error), there won't be one after a panel reset. Fixed by adding the
+  "quick-create ticket" control described above rather than relying on pre-seeded data staying around. For a
+  full clean slate before tomorrow's demo, prefer `pnpm --filter @relay/server reset` (drops + reseeds fixtures)
+  over the panel's "Reset demo" button (truncates to empty) unless you specifically want an empty workspace.
+- **Postgres timestamps don't parse with a naive `+'Z'` suffix.** `timestamptz` comes back over the wire as
+  `2026-08-19 16:53:47.551+00` (space-separated, two-digit UTC offset, no colon) — appending `Z` blindly
+  produces `...+00Z`, which both V8's and most engines' `Date` parsers reject silently as `Invalid Date`.
+  Fixed with a small `parseTimestamp()` helper (`apps/web/src/lib/bootstrap.ts`) that normalizes the offset
+  instead of guessing.
+- **React 18 StrictMode double-invokes effects in dev**, which double-fires an initial polling request; two
+  in-flight responses can then interleave into duplicate list entries (`React key not unique` warnings) and,
+  worse, into a race where a *stale* response's `setState` lands after a fresher one — the demo panel's live
+  feed appeared stuck several events behind reality until this was fixed. `DemoPanel.tsx`'s `pollEvents` now
+  merges incoming events into existing state by `seq` (a `Map`, not a blind append) and derives the next
+  poll's `since` from the merged result rather than trusting any single response — dedupes and stays monotonic
+  regardless of response ordering.
+- Manually verified every view (list, detail with a real posted comment, inbox with a real approve →
+  GitHub-review side effect, demo panel through a full Act 1 → Act 4 slice: Slack message → 🎫 react → draft
+  posted into thread → ticket created → PR opened → decomposed into 2 review units → approved → merged → ticket
+  auto-transitioned to Done) against the actual running dev server, not mocked.
+
+**Not attempted:** board view, cmd+k command palette, agent trust ledger UI, pixel-perfect Linear fidelity,
+full keymap — all explicitly out of scope per the task's cut order.
