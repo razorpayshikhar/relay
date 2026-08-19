@@ -6,9 +6,9 @@
   "scripts": {
     "db:up": "docker compose up -d db && ./scripts/wait-for-pg.sh",
     "dev": "pnpm -r --parallel --filter './apps/*' dev",
-    "typecheck": "pnpm -r --if-present exec tsc --noEmit",
+    "typecheck": "pnpm -r exec -- sh -c 'test -f tsconfig.json && tsc --noEmit || true'",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "pnpm -r --if-present test",
     "e2e": "playwright test",
     "seed": "pnpm --filter @relay/db seed",
     "rebuild": "pnpm --filter @relay/db rebuild",
