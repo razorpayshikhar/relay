@@ -8,7 +8,7 @@
     "dev": "pnpm -r --parallel --filter './apps/*' dev",
     "typecheck": "pnpm -r exec -- sh -c 'test -f tsconfig.json && tsc --noEmit || true'",
     "lint": "eslint .",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm -r --workspace-concurrency=1 --if-present test",
     "e2e": "playwright test",
     "seed": "pnpm --filter @relay/db seed",
     "rebuild": "pnpm --filter @relay/db rebuild",
