@@ -80,6 +80,78 @@ registerReducer('ui.item.commented', async (tx, event): Promise<Touched[]> => {
   return [{ kind: 'work_item', id: p.workItemId }]
 })
 
+registerReducer('ui.draft.confirmed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as {
+    draftId: string; workItemId: string; identifier: string; teamId: string; number: number
+    title: string; description: string; priority: number; stateId: string; attentionItemId?: string
+  }
+  await tx.execute(sql`update drafts set status = 'confirmed' where id = ${p.draftId}`)
+  await tx.execute(sql`
+    insert into work_items (id, team_id, number, identifier, title, description, state_id, priority,
+      created_by_type, created_by_id, created_at, updated_at, source)
+    values (${p.workItemId}, ${p.teamId}, ${p.number}, ${p.identifier}, ${p.title}, ${p.description},
+      ${p.stateId}, ${p.priority}, 'system', 'slack-draft', ${event.createdAt}, ${event.createdAt},
+      ${JSON.stringify({ draftId: p.draftId })}::jsonb)
+    on conflict (id) do nothing
+  `)
+  await tx.execute(sql`
+    insert into links (id, work_item_id, kind, target, created_at)
+    select ${event.id}, ${p.workItemId}, 'slack_thread',
+      jsonb_build_object('channel', slack_channel, 'threadTs', slack_thread_ts), ${event.createdAt}
+    from drafts where id = ${p.draftId}
+    on conflict (id) do nothing
+  `)
+  if (p.attentionItemId) {
+    await tx.execute(sql`update attention_items set status = 'resolved', resolved_at = ${event.createdAt} where id = ${p.attentionItemId}`)
+  }
+  return [{ kind: 'draft', id: p.draftId }, { kind: 'work_item', id: p.workItemId }]
+})
+
+registerReducer('ui.draft.discarded', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { draftId: string; attentionItemId?: string }
+  await tx.execute(sql`update drafts set status = 'discarded' where id = ${p.draftId}`)
+  if (p.attentionItemId) {
+    await tx.execute(sql`update attention_items set status = 'dismissed', resolved_at = ${event.createdAt} where id = ${p.attentionItemId}`)
+  }
+  return [{ kind: 'draft', id: p.draftId }]
+})
+
+registerReducer('ui.review_unit.approved', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { reviewUnitId: string; attentionItemId?: string }
+  await tx.execute(sql`update review_units set status = 'approved' where id = ${p.reviewUnitId}`)
+  if (p.attentionItemId) {
+    await tx.execute(sql`
+      update attention_items set status = 'resolved', resolved_at = ${event.createdAt}
+      where id = ${p.attentionItemId} and status = 'pending'
+    `)
+  }
+  return [{ kind: 'review_unit', id: p.reviewUnitId }]
+})
+
+registerReducer('ui.review_unit.changes_requested', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { reviewUnitId: string; attentionItemId?: string }
+  await tx.execute(sql`update review_units set status = 'changes_requested' where id = ${p.reviewUnitId}`)
+  if (p.attentionItemId) {
+    await tx.execute(sql`
+      update attention_items set status = 'resolved', resolved_at = ${event.createdAt}
+      where id = ${p.attentionItemId} and status = 'pending'
+    `)
+  }
+  return [{ kind: 'review_unit', id: p.reviewUnitId }]
+})
+
+registerReducer('ui.attention.resolved', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { attentionItemId: string }
+  await tx.execute(sql`update attention_items set status = 'resolved', resolved_at = ${event.createdAt} where id = ${p.attentionItemId}`)
+  return [{ kind: 'attention', id: p.attentionItemId }]
+})
+
+registerReducer('ui.attention.dismissed', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as { attentionItemId: string }
+  await tx.execute(sql`update attention_items set status = 'dismissed', resolved_at = ${event.createdAt} where id = ${p.attentionItemId}`)
+  return [{ kind: 'attention', id: p.attentionItemId }]
+})
+
 registerReducer('ui.item.delegated', async (tx, event): Promise<Touched[]> => {
   const p = event.payload as { workItemId: string; agentId: string | null }
   await tx.execute(sql`
