@@ -20,6 +20,52 @@ function uuidArray(ids: string[]) {
   return sql.raw(`ARRAY[${ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')}]::uuid[]`)
 }
 
+/**
+ * Builds the human-run handoff for a delegated ticket: the shell command that
+ * opens an interactive Claude Code session in the sandbox repo with Relay's MCP
+ * server attached, plus the first message for that session.
+ *
+ * The prompt pins the branch/PR naming convention on purpose — Relay links a PR
+ * to a ticket by `extractRefs()` over head branch + title + body, so a PR that
+ * doesn't mention `TEAM-N` anywhere never reaches the ticket.
+ */
+export function buildClaudeCodeHandoff(
+  cc: { agentName: string; agentKey: string; relayHome: string; sandboxDir: string },
+  repo: string,
+  item: { identifier: string; title: string; description?: string | null },
+): { command: string; prompt: string; cwd: string; mcpConfig: string; env: Record<string, string> } {
+  const mcpConfig = `${cc.relayHome}/.mcp.json`
+  const prompt = [
+    `You are working through Relay as the "${cc.agentName}" agent. Relay's MCP server is attached.`,
+    ``,
+    `1. Call \`list_my_work\` to see what has been delegated to you, then \`get_work_item\` on ${item.identifier} for the full context capsule.`,
+    `2. Implement ${item.identifier} ("${item.title}") in this repo (${repo}). Ask me to approve your edits as normal.`,
+    `3. Call \`update_progress\` on ${item.identifier} as you go — short notes, they show up live in Relay.`,
+    `4. Commit on a branch named \`${item.identifier}-<short-slug>\` and open a PR whose title starts with "${item.identifier}: ".`,
+    `   Relay links PRs to tickets by looking for ${item.identifier} in the branch name, PR title and body, so include it.`,
+    `5. Call \`link_pr\` with the PR number, then \`update_progress\` one last time saying the PR is up.`,
+    `   If you get stuck, call \`flag_blocker\` or \`handoff\` instead of guessing.`,
+  ].join('\n')
+
+  // Single-quote the prompt for the shell, escaping any embedded single quotes.
+  const shellPrompt = `'${prompt.replace(/'/g, `'\\''`)}'`
+  const command = [
+    `cd ${cc.sandboxDir} &&`,
+    `RELAY_HOME=${cc.relayHome}`,
+    `RELAY_AGENT_KEY=${cc.agentKey}`,
+    `claude --mcp-config ${mcpConfig} --strict-mcp-config`,
+    shellPrompt,
+  ].join(' ')
+
+  return {
+    command,
+    prompt,
+    cwd: cc.sandboxDir,
+    mcpConfig,
+    env: { RELAY_HOME: cc.relayHome, RELAY_AGENT_KEY: cc.agentKey },
+  }
+}
+
 /** REST surface per plan's registry. Every mutation goes through appendEvent —
  * no direct derived-table writes here. Reads are plain SQL projections. */
 export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
@@ -227,6 +273,60 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       payload: { id: commentId, workItemId: id, body: body.body },
     })
     return { id: commentId }
+  })
+
+  /**
+   * "Delegate to Claude Code" — sets the item's **delegate** (Relay's assignee
+   * is always the accountable human; `delegate` holds the agent), appends the
+   * real `ui.item.delegated` event, and hands back the exact command a human
+   * pastes into their own terminal to start the session.
+   *
+   * Deliberately does NOT spawn anything: Relay never runs a coding agent
+   * unattended, and never touches Claude Code's permission behaviour. The human
+   * runs the command and approves each action in their own session.
+   */
+  app.post('/api/items/:id/delegate-to-claude-code', async (req, reply) => {
+    const { id } = req.params as { id: string }
+    // `id::text = …` on purpose: Postgres coerces the bound literal to uuid
+    // before it ever considers the `or` branch, so a bare `id = ${id}` 500s on
+    // any non-uuid param (same bug already fixed once in /api/agents/:id).
+    const item = await ctx.db.execute(
+      sql`select id, identifier, title, description, delegate_agent_id from work_items where id::text = ${id} or identifier = ${id}`,
+    )
+    const row = item.rows[0] as
+      | { id: string; identifier: string; title: string; description: string | null; delegate_agent_id: string | null }
+      | undefined
+    if (!row) return reply.code(404).send({ error: 'not found' })
+
+    const cc = ctx.config.claudeCode
+    const agentRow = await ctx.db.execute(
+      sql`select id, name, display_name from agents where name = ${cc.agentName} and status = 'active'`,
+    )
+    const agent = agentRow.rows[0] as { id: string; name: string; display_name: string } | undefined
+    if (!agent) {
+      return reply.code(409).send({
+        error: `no active agent named "${cc.agentName}" — run \`pnpm --filter @relay/server reset\` to seed it`,
+      })
+    }
+
+    const alreadyDelegated = row.delegate_agent_id === agent.id
+    if (!alreadyDelegated) {
+      await appendEvent(ctx.db, {
+        source: 'ui',
+        type: 'ui.item.delegated',
+        actorType: 'human',
+        actorId: currentUser(req),
+        payload: { workItemId: row.id, agentId: agent.id },
+      })
+    }
+
+    return {
+      ok: true,
+      alreadyDelegated,
+      agent: { id: agent.id, name: agent.name, displayName: agent.display_name },
+      item: { id: row.id, identifier: row.identifier, title: row.title },
+      handoff: buildClaudeCodeHandoff(cc, ctx.config.githubRepo, row),
+    }
   })
 
   app.get('/api/inbox', async (req) => {

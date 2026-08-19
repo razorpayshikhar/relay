@@ -37,7 +37,8 @@ async function seedAgentAndTicket() {
   `)
   // Direct insert bypassed allocateIdentifier — reflect that PAY-1 is taken.
   await db.execute(sql`update teams set next_issue_number = 2 where id = ${teamId}`)
-  return { apiKey, itemId, teamId }
+  const agentId = (await db.execute(sql`select id from agents where name = 'claude-payments'`)).rows[0]!.id as string
+  return { apiKey, itemId, teamId, stateId, userId, agentId }
 }
 
 async function connectedClient(apiKey: string) {
@@ -99,5 +100,100 @@ describe('F4 acceptance: MCP agent connects, narrates progress, raises a depende
     const result = await client.callTool({ name: 'create_ticket', arguments: { team: 'PAY', title: 'Agent-authored ticket' } })
     const parsed = JSON.parse((result.content as any)[0].text)
     expect(parsed.identifier).toBe('PAY-2')
+  })
+})
+
+/** The entry point for a real interactive Claude Code session: "what did a human
+ * hand me?" Relay's delegation split means that's `delegate_agent_id = me`. */
+describe('list_my_work — an agent\'s delegated queue', () => {
+  async function call(apiKey: string, name: string, args: Record<string, unknown> = {}) {
+    const client = await connectedClient(apiKey)
+    const res = await client.callTool({ name, arguments: args })
+    return JSON.parse((res.content as never as { text: string }[])[0]!.text)
+  }
+
+  it('is empty until a human delegates something', async () => {
+    const { apiKey } = await seedAgentAndTicket()
+    expect(await call(apiKey, 'list_my_work')).toEqual([])
+  })
+
+  it('returns items delegated to this agent, with the human assignee still attached', async () => {
+    const { apiKey, itemId, agentId } = await seedAgentAndTicket()
+    await db.execute(sql`update work_items set delegate_agent_id = ${agentId} where id = ${itemId}`)
+    const rows = await call(apiKey, 'list_my_work')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      identifier: 'PAY-1',
+      title: 'Rotate tokens',
+      team: 'PAY',
+      state: 'Todo',
+      state_category: 'unstarted',
+      assignee: 'shikhar', // assignee is always the accountable human
+      prs: [],
+    })
+  })
+
+  it('never leaks another agent\'s queue', async () => {
+    const { apiKey, itemId } = await seedAgentAndTicket()
+    const otherId = newId()
+    await db.execute(sql`
+      insert into agents (id, name, display_name, api_key_hash, avatar_color, scopes)
+      values (${otherId}, 'other-agent', 'other', 'sha256:nope', '#000', ${JSON.stringify({ teams: [], repos: [], tools: ['*'] })}::jsonb)
+    `)
+    await db.execute(sql`update work_items set delegate_agent_id = ${otherId} where id = ${itemId}`)
+    expect(await call(apiKey, 'list_my_work')).toEqual([])
+  })
+
+  /**
+   * Regression for a real bug caught by a live Claude Code session, not by
+   * typecheck: `coalesce(ws.category, '')` on a Postgres *enum* column fails at
+   * plan time ("invalid input value for enum workflow_category") on every
+   * invocation, whatever the data — the '' literal has to be coerced into the
+   * enum. Fixed with `ws.category::text`. Any assertion in this describe block
+   * fails against the old SQL; this one names it.
+   */
+  it('hides completed work unless asked (regression: enum coalesce)', async () => {
+    const { apiKey, itemId, teamId, agentId } = await seedAgentAndTicket()
+    const doneId = newId()
+    await db.execute(sql`insert into workflow_states (id, team_id, name, category, color, position) values (${doneId}, ${teamId}, 'Done', 'completed', '#fff', 5)`)
+    await db.execute(sql`update work_items set delegate_agent_id = ${agentId}, state_id = ${doneId} where id = ${itemId}`)
+    expect(await call(apiKey, 'list_my_work')).toEqual([])
+    expect(await call(apiKey, 'list_my_work', { includeCompleted: true })).toHaveLength(1)
+  })
+
+  it('surfaces linked PRs so the agent can pick up where it left off', async () => {
+    const { apiKey, itemId, agentId } = await seedAgentAndTicket()
+    await db.execute(sql`update work_items set delegate_agent_id = ${agentId} where id = ${itemId}`)
+    await db.execute(sql`
+      insert into links (id, work_item_id, kind, target, created_at)
+      values (${newId()}, ${itemId}, 'pr', ${JSON.stringify({ repo: 'razorpayshikhar/relay-agent-sandbox', number: 1 })}::jsonb, now())
+    `)
+    const rows = await call(apiKey, 'list_my_work')
+    expect(rows[0].prs).toEqual([{ repo: 'razorpayshikhar/relay-agent-sandbox', number: 1 }])
+  })
+})
+
+describe('search_work_items filters', () => {
+  it('honours state and assignee (both were accepted but ignored before)', async () => {
+    const { apiKey, teamId, stateId, userId } = await seedAgentAndTicket()
+    const otherUser = newId()
+    const doneId = newId()
+    await db.execute(sql`insert into users (id, handle, name, avatar_color) values (${otherUser}, 'ridham', 'Ridham', '#fff')`)
+    await db.execute(sql`insert into workflow_states (id, team_id, name, category, color, position) values (${doneId}, ${teamId}, 'Done', 'completed', '#fff', 5)`)
+    await db.execute(sql`
+      insert into work_items (id, team_id, number, identifier, title, state_id, assignee_user_id, created_by_type, created_by_id)
+      values (${newId()}, ${teamId}, 2, 'PAY-2', 'Shipped thing', ${doneId}, ${otherUser}, 'human', ${otherUser})
+    `)
+    void stateId
+
+    const client = await connectedClient(apiKey)
+    const search = async (args: Record<string, unknown>) =>
+      JSON.parse(((await client.callTool({ name: 'search_work_items', arguments: args })).content as never as { text: string }[])[0]!.text)
+
+    expect((await search({})).map((r: { identifier: string }) => r.identifier).sort()).toEqual(['PAY-1', 'PAY-2'])
+    expect((await search({ state: 'Todo' })).map((r: { identifier: string }) => r.identifier)).toEqual(['PAY-1'])
+    expect((await search({ state: 'completed' })).map((r: { identifier: string }) => r.identifier)).toEqual(['PAY-2'])
+    expect((await search({ assignee: 'ridham' })).map((r: { identifier: string }) => r.identifier)).toEqual(['PAY-2'])
+    expect(await search({ assignee: 'nobody' })).toEqual([])
   })
 })

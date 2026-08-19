@@ -3,6 +3,7 @@ import { appendEvent } from '@relay/core'
 import { newId } from '@relay/shared'
 import type { PipelineCtx } from '../bus'
 import { verifyGithubSignature, verifySlackSignature } from '../webhook-sig'
+import { prEventInput, type PrEventKind } from '../github-events'
 
 /**
  * Inbound webhooks. Signature verification is always on (even in sim mode —
@@ -25,42 +26,37 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       const action = body.action as string
       const pr = body.pull_request
 
-      const typeMap: Record<string, string> = {
-        opened: 'github.pr.opened',
-        synchronize: 'github.pr.synchronize',
-        closed: pr?.merged ? 'github.pr.merged' : 'github.pr.closed',
+      const kindMap: Record<string, PrEventKind> = {
+        opened: 'opened',
+        synchronize: 'synchronize',
+        closed: pr?.merged ? 'merged' : 'closed',
       }
-      const type = typeMap[action]
-      if (!type) return reply.send({ ok: true, skipped: true })
+      const kind = kindMap[action]
+      if (!kind) return reply.send({ ok: true, skipped: true })
 
-      const payload =
-        type === 'github.pr.merged' || type === 'github.pr.closed'
-          ? { repo: body.repository.full_name, number: pr.number, authorType: 'human', authorId: pr.user?.login ?? 'unknown' }
-          : {
-              id: newId(),
-              repo: body.repository.full_name,
-              number: pr.number,
-              title: pr.title,
-              body: pr.body ?? '',
-              headBranch: pr.head.ref,
-              baseBranch: pr.base.ref,
-              authorType: 'human',
-              authorId: pr.user?.login ?? 'unknown',
-              additions: pr.additions ?? 0,
-              deletions: pr.deletions ?? 0,
-              files: body.files ?? [],
-              url: pr.html_url,
-            }
-
-      const { event } = await appendEvent(ctx.db, {
-        source: 'github',
-        type,
-        actorType: 'human',
-        actorId: pr.user?.login ?? 'unknown',
-        dedupeKey: `github:${deliveryId}`,
-        via: body.via === 'replay' ? 'replay' : 'live',
-        payload,
-      })
+      // Same payload builder the real-mode polling ingester uses — one shape.
+      const { event } = await appendEvent(
+        ctx.db,
+        prEventInput(
+          kind,
+          {
+            repo: body.repository.full_name,
+            number: pr.number,
+            title: pr.title ?? '',
+            body: pr.body ?? '',
+            headBranch: pr.head?.ref ?? '',
+            baseBranch: pr.base?.ref ?? '',
+            headSha: pr.head?.sha,
+            authorType: 'human',
+            authorId: pr.user?.login ?? 'unknown',
+            additions: pr.additions ?? 0,
+            deletions: pr.deletions ?? 0,
+            files: body.files ?? [],
+            url: pr.html_url ?? '',
+          },
+          { dedupeKey: `github:${deliveryId}`, via: body.via === 'replay' ? 'replay' : 'live' },
+        ),
+      )
       return reply.send({ ok: true, seq: event.seq })
     },
   })

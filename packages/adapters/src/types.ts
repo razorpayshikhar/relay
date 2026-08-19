@@ -37,6 +37,10 @@ export interface GitHubPort {
   getPR(repo: string, n: number): Promise<PRData>
   upsertComment(repo: string, n: number, marker: string, body: string): Promise<void>
   submitReview(repo: string, n: number, verdict: 'approve' | 'request_changes', body: string): Promise<void>
+  /** Merges the PR. Relay never calls this from a pipeline (a human merges);
+   * it exists so the port covers the full outbound surface and so the demo
+   * runbook can drive a merge through the same adapter in both modes. */
+  mergePR(repo: string, n: number, method?: 'merge' | 'squash' | 'rebase'): Promise<void>
 }
 
 export interface SlackMessage {

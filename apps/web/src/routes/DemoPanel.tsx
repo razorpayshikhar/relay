@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiPost, demoGet, demoPost, getDemoKey, setDemoKey } from '../lib/api'
 import { useBootstrap } from '../lib/bootstrap'
+import { DelegateToClaudeCode } from '../components/DelegateToClaudeCode'
 
 interface SimStateRow {
   kind: 'slack_channel' | 'github_pr'
@@ -70,6 +71,9 @@ export function DemoPanel() {
   const [ghAuthor, setGhAuthor] = useState('claude-payments')
   const [ticketTeamKey, setTicketTeamKey] = useState('PAY')
   const [ticketTitle, setTicketTitle] = useState('Rotate tokens with backoff fix')
+  // Identifier the "Delegate to Claude Code" card acts on — the API resolves
+  // either a uuid or a TEAM-N identifier, so typing PAY-3 is enough.
+  const [delegateRef, setDelegateRef] = useState('PAY-1')
   const [ghFiles, setGhFiles] = useState(
     JSON.stringify(
       [
@@ -367,6 +371,30 @@ export function DemoPanel() {
                 ))}
               </div>
             ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="group-header" style={{ padding: '0 0 8px' }}>
+          Delegate to Claude Code — hand a ticket to a real agent session
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
+          Sets the ticket's <strong>delegate</strong> to the Claude Code agent (the assignee stays the accountable
+          human), appends the delegation event, then prints the command for you to run. Relay never launches the agent
+          itself.
+        </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <input
+            className="input"
+            style={{ width: 140 }}
+            value={delegateRef}
+            onChange={(e) => setDelegateRef(e.target.value.toUpperCase())}
+            placeholder="PAY-3"
+          />
+          <div style={{ flex: 1, minWidth: 280 }}>
+            {/* Keyed on the identifier so switching tickets resets the card. */}
+            <DelegateToClaudeCode key={delegateRef} itemId={delegateRef} identifier={delegateRef} compact />
           </div>
         </div>
       </div>

@@ -1,0 +1,26 @@
+#!/bin/sh
+# Launcher for Relay's stdio MCP server.
+#
+# MCP clients want one executable with no build step. This resolves the Relay
+# checkout from its own location, then execs the repo's tsx on the TypeScript
+# entrypoint — so `.mcp.json` only ever needs an absolute path to this file.
+#
+# Env: RELAY_AGENT_KEY (required), DATABASE_URL (optional).
+set -e
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+PKG_ROOT=$(CDPATH= cd -- "$BIN_DIR/.." && pwd -P)
+REPO_ROOT=$(CDPATH= cd -- "$PKG_ROOT/../.." && pwd -P)
+
+# pnpm hoists tsx into the package's own node_modules/.bin; npm/yarn put it at
+# the repo root. Try both before giving up.
+TSX=""
+for candidate in "$PKG_ROOT/node_modules/.bin/tsx" "$REPO_ROOT/node_modules/.bin/tsx"; do
+  if [ -x "$candidate" ]; then TSX="$candidate"; break; fi
+done
+
+if [ -z "$TSX" ]; then
+  echo "relay-mcp: tsx not found in $PKG_ROOT/node_modules/.bin or $REPO_ROOT/node_modules/.bin — run \`pnpm install\` in $REPO_ROOT first." >&2
+  exit 1
+fi
+
+exec "$TSX" "$BIN_DIR/relay-mcp.ts" "$@"

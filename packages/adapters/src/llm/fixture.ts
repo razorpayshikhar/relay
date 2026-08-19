@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { LLMPort } from '../types'
+import { canonicalize } from './prompts'
 import {
   draftOutputSchema,
   decomposeOutputSchema,
@@ -17,23 +18,9 @@ import {
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 const FIXTURES_ROOT = process.env.RELAY_FIXTURES_DIR ?? join(REPO_ROOT, 'fixtures', 'llm')
 
-/** Strips volatile fields (ids/seq/timestamps) before hashing so fixture keys
- * survive reseeds — canonicalization per spec §6. */
-function canonicalize(input: unknown): string {
-  const strip = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(strip)
-    if (v && typeof v === 'object') {
-      const out: Record<string, unknown> = {}
-      for (const [k, val] of Object.entries(v)) {
-        if (['id', 'seq', 'createdAt', 'updatedAt', 'ts'].includes(k)) continue
-        out[k] = strip(val)
-      }
-      return out
-    }
-    return v
-  }
-  return JSON.stringify(strip(input), Object.keys(strip(input) as object).sort())
-}
+// `canonicalize` now lives in ./prompts so the fixture's cache key and the real
+// adapter's prompt body derive from one definition of the call's input. The
+// implementation is unchanged, so previously-recorded fixture hashes still match.
 
 function loadFixture(callsite: string, input: unknown): unknown {
   const dir = join(FIXTURES_ROOT, callsite)

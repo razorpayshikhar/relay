@@ -3,6 +3,7 @@ import { Avatar, AgentDiamond, ProvenanceBadge } from './Avatar'
 import { LabelPill } from './primitives'
 import { StatusMenu, PriorityMenu, AssigneeMenu, DelegateMenu, LabelMenu } from './PropertyMenus'
 import { PropertyMenu } from './PropertyMenu'
+import { DelegateToClaudeCode } from './DelegateToClaudeCode'
 import { resolveActorName, type useBootstrap } from '../lib/bootstrap'
 import type { IssueDetailResponse } from '../lib/useIssueDetail'
 import { Link } from '../lib/router'
@@ -152,6 +153,11 @@ export function PropertiesRail({
           align="end"
         />,
       )}
+
+      <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+        <div style={{ fontSize: 11, color: 'var(--text-faint)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Agent handoff</div>
+        <DelegateToClaudeCode itemId={item.id} identifier={item.identifier} onDelegated={() => onPatch({})} />
+      </div>
 
       <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
         <div style={{ fontSize: 11, color: 'var(--text-faint)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Provenance</div>

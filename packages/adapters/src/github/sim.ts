@@ -31,6 +31,13 @@ export function createSimGitHub(db: Db): GitHubPort {
       reviews.push({ verdict, body })
       await upsert(db, key, { ...state, reviews })
     },
+
+    async mergePR(repo, n, method = 'squash') {
+      const key = `${repo}#${n}`
+      const row = await db.execute(sql`select state from sim_state where kind = 'github_pr' and key = ${key}`)
+      const state = (row.rows[0]?.state as any) ?? {}
+      await upsert(db, key, { ...state, state: 'merged', mergeMethod: method })
+    },
   }
 }
 

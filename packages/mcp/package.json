@@ -4,7 +4,7 @@
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
-  "bin": { "relay-mcp": "bin/relay-mcp.ts" },
+  "bin": { "relay-mcp": "bin/relay-mcp" },
   "scripts": { "test": "vitest run" },
   "dependencies": {
     "@relay/shared": "workspace:*",

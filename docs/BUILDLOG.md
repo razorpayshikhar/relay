@@ -493,3 +493,224 @@ pnpm --filter @relay/server dev         # server on :4000 (tsx watch)
 pnpm --filter @relay/web dev            # web on :5173 (vite)
 pnpm verify                             # typecheck + every package's tests (92 tests as of this session)
 ```
+
+## Real adapters + agent-native MCP — DONE (this session, 2026-08-20)
+
+Closed the "everything is sim" gap from Phase 11. Three deliverables, all walked end-to-end against live
+services once, not just unit-tested. **Sim is still the default for every port** and the 5-act
+`demo-flow.test.ts` still passes unchanged.
+
+Runbook for all of this: **`docs/AGENT_SETUP.md`** (registration, tool table, demo script, caveats).
+
+### 1. Real LLM adapter — `LLM_MODE=real` via the authenticated `claude` CLI
+
+`packages/adapters/src/llm/real.ts` (+ `llm/prompts.ts`). No `ANTHROPIC_API_KEY` exists on this machine, so
+the real `LLMPort` shells out to the already-logged-in Claude Code CLI in headless mode instead of the
+Anthropic SDK. Flags were verified empirically first (`claude --help`, then a live
+`claude -p 'say hi' --output-format json`) — not guessed:
+
+```
+claude -p --output-format json --model <RELAY_LLM_MODEL> --tools '' \
+       --strict-mcp-config --disable-slash-commands --setting-sources '' \
+       --no-session-persistence --system-prompt <SYSTEM_PROMPT>
+```
+
+- **Prompt over stdin, not argv.** PR diffs routinely exceed `ARG_MAX`; `-p` with no positional reads the
+  prompt from stdin. Verified via a real `spawn()` probe.
+- **`--tools ''` = zero tools**, no MCP servers, no settings files, no session persistence. Permission
+  settings are never touched — these are plain prompt-completion calls, one turn each.
+- Envelope parsing (`parseEnvelope`) reads `.result` off the `{"type":"result",…}` JSON envelope and rejects
+  `is_error`, empty text, and non-JSON stdout. `extractJson` tolerates ```json fences and surrounding prose.
+- **Failure semantics match the fixture adapter exactly: throw.** Timeout (default 60s,
+  `RELAY_LLM_TIMEOUT_MS`), non-zero exit, unparseable reply, or zod mismatch all throw, and the existing
+  pipeline fallbacks take over unchanged — F3 pushes one `unclassified (LLM error)` unit at `needs_human`
+  (which renders in the PR comment, i.e. the comment does note the degradation), drift check falls back to no
+  warnings. Nothing new was invented.
+- All 7 zod output schemas validate against real output. `pnpm --filter @relay/server llm:smoke` (new,
+  `scripts/llm-smoke.ts`) exercises every callsite live and prints the result.
+
+**Live proof** (`llm:smoke`, `claude-sonnet-5`, ~4s and ~$0.005 per call):
+
+- `decomposeDiff` → `{"units":[{"name":"retry backoff jitter policy","files":["src/retry.ts"],"risk":"medium",
+  "reasoning":"Changes default retry attempts and introduces randomized jitter into backoff timing…"}]}`
+- `reviewUnit` on a diff that swapped `timingSafeEqual` for `===` → a **`blocker`** finding: "reintroduces a
+  timing side-channel, letting an attacker infer the correct signature byte-by-byte…"
+- `driftCheck` → `inScope: false`, warning "signature verification unit replaces timingSafeEqual with ===
+  (weakening security), unrelated to the retry backoff/jitter scope of PAY-3"
+- `draftTicket`, `clarify`, `standupDigest`, `triageIncident` all returned schema-valid, on-topic output.
+
+### 2. Real GitHub adapter — `GITHUB_MODE=real` via the `gh` CLI's token
+
+`packages/adapters/src/github/rest.ts` (thin `fetch` client, no octokit) + `github/real.ts` (the port).
+Token resolution: `GITHUB_TOKEN`/`GH_TOKEN`, else `gh auth token` at runtime, cached in memory only — never
+written to a file.
+
+- `getPR` joins `GET /pulls/:n` with paginated `/files` (patches included).
+- `upsertComment` finds its own comment by an `<!-- relay:<marker> -->` tag and PATCHes it, else POSTs — so a
+  re-run edits in place instead of spamming. Verified live: still exactly 1 comment after a re-decomposition.
+- `submitReview` maps approve/request_changes → `APPROVE`/`REQUEST_CHANGES`.
+- **`mergePR` added to `GitHubPort`** (it wasn't on the port before) and implemented in *both* sim and real, so
+  the two stay interface-identical — there's a test asserting `Object.keys(real) === Object.keys(sim)`.
+
+**Polling ingester** (`apps/server/src/ingest/github-poll.ts`, CLI `pnpm --filter @relay/server ingest:github
+[--once]`, auto-started in-process when `GITHUB_MODE=real`): nothing public can reach localhost, so real mode
+polls instead of receiving webhooks. It does **not** fork a code path — `apps/server/src/github-events.ts` is
+now the single `github.pr.*` payload builder, and `routes/webhooks.ts` was refactored to use it too. Reducers,
+bus and pipelines are untouched and unaware of the trigger.
+
+Idempotency with **no cursor table**: every emitted event carries a deterministic dedupe key
+(`github:poll:<repo>#<n>:opened|merged|closed`, `…:sync:<headSha>`), so the event log *is* the cursor and a
+server restart re-emits nothing. The dedupe-key check runs *before* the expensive PR+files fetch, so an
+unchanged PR costs one list call per tick (asserted in a test).
+
+**Test target**: a fresh private personal repo, `razorpayshikhar/relay-agent-sandbox`, seeded with a real small
+TypeScript service (retry/backoff policy, webhook delivery loop, HMAC signature helpers, capture validation,
+13 vitest tests). Path layout is deliberate so `policy/risk.yaml` produces a mixed verdict set:
+`src/auth/**` → `needs_human`, `**/*.test.ts` → `agent_review`, `*.md`/lockfiles → `auto_cleared`, the rest →
+LLM-classified. Configured via `GITHUB_REPO`. **No `razorpay/*` org repo was touched.**
+
+### 3. Relay as a first-class MCP surface for a real Claude Code session
+
+- **The stdio bin was verified against a real MCP client, and needed fixes.** `packages/mcp/bin/relay-mcp.ts`
+  had a `#!/usr/bin/env node` shebang on a TypeScript file, so no client could launch it. Added
+  `packages/mcp/bin/relay-mcp`, a POSIX shell launcher that resolves the repo from its own location and execs
+  the repo's `tsx` (checks the package's own `node_modules/.bin` first — that's where pnpm hoists it — then the
+  root). `package.json`'s `bin` now points at the launcher. The `.ts` entry also got real diagnostics, all on
+  **stderr** (stdout is the JSON-RPC channel): missing `RELAY_AGENT_KEY`, unreachable Postgres (with a
+  `pnpm db:up` hint), and a key that matches no active agent (with a `reset` hint).
+- **Seeded agents had `api_key_hash = 'sha256:dev'`** — a literal placeholder that no key could ever hash to,
+  so *no* agent key worked. The seed now hashes real dev keys (`rk_agent_dev_*`, documented in `.env.example`)
+  and uses `on conflict … do update` so re-seeding an existing DB repairs the hash instead of leaving the
+  placeholder. Added a **`claude-code`** agent (the identity a real interactive session authenticates as) with
+  the sandbox repo in its scopes.
+- **New `list_my_work` tool** — "what did a human hand me?", i.e. items whose `delegate_agent_id` is this
+  agent, with team/state/human-assignee/linked-PRs. There was no way for an agent to find its own queue
+  before. Also **fixed `search_work_items`**, which accepted `state` and `assignee` params and silently
+  ignored both.
+- **Committed `.mcp.json`** at the Relay repo root and an identical one in the sandbox repo, both using
+  `${RELAY_HOME}`/`${RELAY_AGENT_KEY:-…}` expansion so no secret is committed. Verified with a **real
+  `claude` session**: all 9 tools listed and callable.
+- **"Delegate to Claude Code"** — `POST /api/items/:id/delegate-to-claude-code` sets `delegate` to the
+  claude-code agent (assignee stays the accountable human), appends the real `ui.item.delegated` event, and
+  returns the exact command + prompt for a human to run. Idempotent (a second call re-shows the command
+  without a duplicate event). UI: `apps/web/src/components/DelegateToClaudeCode.tsx`, wired into the issue
+  detail rail ("Agent handoff") and a card in `/demo`. **It deliberately spawns nothing** — tests assert the
+  generated command contains no `--dangerously-*`/`--permission-mode`/`-p`.
+- The generated prompt pins the branch/PR naming convention (`TEAM-N-<slug>`, title `TEAM-N: …`) because
+  Relay links PRs to tickets via `extractRefs()` over head branch + title + body; a PR that never mentions
+  `TEAM-N` silently never reaches the ticket.
+
+### The full loop, walked live (real PR, real LLM, real review)
+
+Server booted with `GITHUB_MODE=real LLM_MODE=real GITHUB_REPO=razorpayshikhar/relay-agent-sandbox`.
+
+| # | step | manual or automatic |
+|---|------|---------------------|
+| 1 | `POST /api/items/PAY-1/delegate-to-claude-code` → `delegate = claude-code`, `ui.item.delegated` | manual (this is the UI button's endpoint) |
+| 2 | A **real headless `claude` session** in the sandbox, launched with the printed command's `--mcp-config`, called `list_my_work` → `get_work_item` → edited `src/retry.ts`/`src/webhook.ts`/`test/retry.test.ts` → `update_progress` ×2 | manual launch, agent did the work |
+| 3 | `git commit` / `push` / `gh pr create` → **https://github.com/razorpayshikhar/relay-agent-sandbox/pull/1** | **manual** (by hand with `gh`, per the task's allowance — nothing auto-pushes) |
+| 4 | Polling ingester appended `github.pr.opened` (seq 603) | **automatic** |
+| 5 | Reducer linked PR→PAY-1 and moved PAY-1 to In Review | automatic |
+| 6 | F3 decomposition with the **real LLM** → 5 units + real drift warnings + one real PR comment | automatic |
+| 7 | `needs_human` auth unit → Inbox decision card for the PAY lead | automatic |
+| 8 | Approve in the Inbox → **real GitHub review submitted** | manual click, automatic side effect |
+| 9 | Pushed a follow-up commit → ingester emitted `github.pr.synchronize` (seq 609) → re-decomposition, PR comment **upserted in place** (still 1 comment) | automatic |
+| 10 | `gh pr merge --squash` → ingester emitted `github.pr.merged` (seq 612) → **PAY-1 → Done (completed)** | manual merge, automatic transition |
+
+Real agent progress in PAY-1's activity feed, with 🤖 provenance:
+
+```
+21:06:22 human shikhar     delegated  {"agentId":"…"}
+21:08:46 agent claude-code progress   {"pct":20,"note":"Picked up PAY-1. Plan: add jitterRatio to RetryPolicy…"}
+21:15:21 agent claude-code progress   {"pct":80,"note":"Implemented the fix: src/retry.ts now has a `jitterRatio`…"}
+```
+
+Real PR comment posted by the real adapter (excerpt of the second, upserted revision):
+
+```
+93% of changed lines auto-cleared.
+
+| lockfiles                        | package-lock.json     | low    | auto_cleared |
+| auth                             | src/auth/signature.ts | low    | needs_human  |
+| tests                            | test/retry.test.ts    | low    | agent_review |
+| retry jitter + attempt budget    | src/retry.ts          | medium | agent_review |
+| webhook dead-letter hook         | src/webhook.ts        | medium | agent_review |
+
+**Drift warnings**
+- Auth-related changes are unrelated to the webhook retry ticket (PAY-1)
+- Lockfile updates are unrelated to the webhook retry fix and should be a separate change
+```
+
+Real review submitted on merge-approval:
+
+```
+razorpayshikhar | COMMENTED | **Relay verdict: approve** _(posted as a comment review — GitHub does not
+                              allow APPROVE on your own pull request)_
+                              Unit "auth": matched policy bucket "auth"
+```
+
+Notably the real LLM's drift check caught a genuine mistake nobody planted: a stray `tmp/slit_logs.jsonl`
+that a `git add -A` had swept into the commit ("Committed agent tooling log file appears unrelated to the
+retry/webhook change and should likely be removed before merge"). Removing it is what produced step 9.
+
+### Deviations / real-mode caveats
+
+- **`--json-schema` was deliberately not used.** The CLI supports it and it populates a `structured_output`
+  field, but it works by handing the model an internal structured-output tool (`stop_reason: "tool_use"`).
+  The brief asked for plain prompt-completion with no tools, so the adapter steers with `--system-prompt` +
+  an explicit shape in the prompt and parses tolerantly instead. It's a drop-in upgrade if that constraint
+  ever relaxes.
+- **"Reuse the prompt templates the fixture adapter keys off" — there were none.** The fixture adapter keys
+  off a sha256 of the *canonicalized input*, not a prompt. Closest honest reading: `canonicalize()` was moved
+  verbatim from `llm/fixture.ts` into the new `llm/prompts.ts` and is now imported by both, so the fixture's
+  cache key and the real adapter's prompt body derive from one definition of "this call's input" (fixture
+  hashes are unchanged — there's a test pinning that). The 7 prompt templates themselves are new, hand-
+  mirrored from the zod schemas in `packages/shared/src/llm.ts`; if a schema changes, change the matching
+  `shape` string (the zod parse is the backstop either way).
+- **`LLM_MODE=sim` and `LLM_MODE=fixture` resolve to the same adapter.** In this codebase there is no separate
+  "sim LLM" — sim mode always *was* `createFixtureLLM()`. `fixture` is accepted as the explicit spelling
+  rather than inventing a third behaviour.
+- **`SLACK_MODE=real` still throws** (no Slack credential here). A hard error, not a silent downgrade.
+- **GitHub refuses a self-approval** (422 "Can not approve your own pull request"). The demo's PR author and
+  reviewer are the same account, so `submitReview` falls back to a `COMMENT` review with a
+  `**Relay verdict: approve** _(posted as a comment review — …)_` prefix. Visible on the PR, not hidden. A
+  non-self-review 422 still throws. With two GitHub accounts you'd get a real green approval.
+- **`prEventPayload` gained a `headSha` field.** Reducers ignore it; the ingester needs it to tell "already
+  ingested this exact head" from "pushed again". Found by a test: without it, a PR first seen at sha X kept
+  re-emitting `synchronize` for X on every subsequent tick, because the suppressed sync's dedupe key was never
+  recorded.
+- **Two real bugs the tests/live client caught, both the same shape as ones already in this BUILDLOG:**
+  `list_my_work`'s `coalesce(ws.category, '')` fails at *plan* time on a Postgres enum column (`invalid input
+  value for enum workflow_category: ""`) regardless of data — fixed with `::text`; and
+  `/api/items/:id/delegate-to-claude-code`'s `where id = ${id} or identifier = ${id}` 500s on any non-uuid
+  param because PG coerces the literal before considering the `or` — fixed with `id::text`, exactly as
+  `/api/agents/:id` was.
+- **Known gap (pre-existing, now visible): review units accumulate across re-decompositions.**
+  `pipeline.review.completed` inserts a fresh set of `review_units` on every `github.pr.opened|synchronize`
+  and never supersedes the previous run's, so PAY-1 ended with 11 units (two generations). Sim mode never
+  exposed this because nothing ever pushed twice. The PR *comment* is fine (upserted). Fix would be a
+  supersede/replace-by-pr_id step in the reducer — scoped as its own task, not squeezed in here.
+- **Transient poll failures are swallowed and retried.** One tick died with
+  `TypeError: fetch failed … SocketError: other side closed`; `startGithubIngester` logs it and the next tick
+  recovered. Intentional — a flaky network shouldn't kill the loop.
+- **Real LLM costs real money.** ~$0.005/call at `claude-sonnet-5`; an F3 run on a small PR is 3-5 calls. The
+  agent session that implemented PAY-1 cost ~$1.13 on its own. Sim mode is free — keep it as the default.
+- **`RELAY_SANDBOX_DIR` defaults to `$HOME/code/relay-agent-sandbox`**, which is where `docs/AGENT_SETUP.md`
+  tells you to clone it. Set it explicitly if you clone elsewhere or the printed command will `cd` nowhere.
+- **`pnpm verify` is green: 153 tests** across 8 packages (was 92). New: 36 adapters tests (real LLM + real
+  GitHub, mocking the CLI/HTTP boundary), 6 ingester tests, 9 delegation tests, 6 MCP `list_my_work` /
+  `search_work_items` tests. `demo-flow.test.ts` (the 5-act sim demo) still passes untouched.
+
+**Commands to know (real mode):**
+
+```bash
+# real mode, both ports
+GITHUB_MODE=real LLM_MODE=real GITHUB_REPO=razorpayshikhar/relay-agent-sandbox \
+RELAY_SANDBOX_DIR=~/code/relay-agent-sandbox pnpm --filter @relay/server dev
+
+pnpm --filter @relay/server llm:smoke                # real LLM, all 7 callsites, prints output
+pnpm --filter @relay/server llm:smoke decomposeDiff  # just one
+pnpm --filter @relay/server ingest:github --once     # one poll tick, prints what it emitted
+RELAY_AGENT_KEY=rk_agent_dev_claude_code ./packages/mcp/bin/relay-mcp   # stdio MCP server by hand
+claude mcp list                                      # health-check the registered relay server
+```

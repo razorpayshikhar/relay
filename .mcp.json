@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "relay": {
+      "type": "stdio",
+      "command": "${RELAY_HOME:-.}/packages/mcp/bin/relay-mcp",
+      "args": [],
+      "env": {
+        "RELAY_AGENT_KEY": "${RELAY_AGENT_KEY:-rk_agent_dev_claude_code}",
+        "DATABASE_URL": "${DATABASE_URL:-postgres://relay:relay@localhost:5433/relay}"
+      }
+    }
+  }
+}

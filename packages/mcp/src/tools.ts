@@ -149,10 +149,50 @@ export async function searchWorkItems(
 ): Promise<unknown[]> {
   const limit = Math.min(input.limit ?? 20, 100)
   const rows = await db.execute(sql`
-    select identifier, title, priority from work_items
-    where (${input.query ?? null}::text is null or title ilike '%' || ${input.query ?? ''} || '%')
-      and (${input.team ?? null}::text is null or team_id = (select id from teams where key = ${input.team ?? null}))
-    order by updated_at desc limit ${limit}
+    select wi.identifier, wi.title, wi.priority, ws.name as state, ws.category as state_category,
+           u.handle as assignee, a.name as delegate
+    from work_items wi
+    left join workflow_states ws on ws.id = wi.state_id
+    left join users u on u.id = wi.assignee_user_id
+    left join agents a on a.id = wi.delegate_agent_id
+    where (${input.query ?? null}::text is null or wi.title ilike '%' || ${input.query ?? ''} || '%')
+      and (${input.team ?? null}::text is null or wi.team_id = (select id from teams where key = ${input.team ?? null}))
+      and (${input.state ?? null}::text is null or ws.name ilike ${input.state ?? null} or ws.category::text = ${input.state ?? null})
+      and (${input.assignee ?? null}::text is null or u.handle = ${input.assignee ?? null})
+    order by wi.updated_at desc limit ${limit}
+  `)
+  return rows.rows
+}
+
+/**
+ * "What has a human handed to me?" — the first call an interactive agent session
+ * should make. Relay's model is that `assignee` is always the accountable human
+ * and `delegate` holds the agent, so an agent's queue is exactly the set of items
+ * whose `delegate_agent_id` is itself.
+ */
+export async function listMyWork(
+  db: Db,
+  agent: AgentIdentity,
+  input: { includeCompleted?: boolean } = {},
+): Promise<unknown[]> {
+  const rows = await db.execute(sql`
+    select wi.identifier, wi.title, wi.description, wi.priority, wi.blocked,
+           ws.name as state, ws.category as state_category,
+           t.key as team, u.handle as assignee,
+           coalesce(
+             (select jsonb_agg(l.target) from links l where l.work_item_id = wi.id and l.kind = 'pr'),
+             '[]'::jsonb
+           ) as prs
+    from work_items wi
+    left join workflow_states ws on ws.id = wi.state_id
+    left join teams t on t.id = wi.team_id
+    left join users u on u.id = wi.assignee_user_id
+    where wi.delegate_agent_id = ${agent.id}
+      -- ws.category is a Postgres enum: coalesce it as text, or PG tries to cast
+      -- '' into workflow_category and errors out.
+      and (${input.includeCompleted ?? false}::boolean or coalesce(ws.category::text, '') not in ('completed', 'canceled'))
+    order by wi.priority asc nulls last, wi.updated_at desc
+    limit 50
   `)
   return rows.rows
 }

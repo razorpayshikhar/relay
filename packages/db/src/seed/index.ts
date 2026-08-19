@@ -1,7 +1,13 @@
+import { createHash } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { createDb } from '../client'
 import { newId } from '@relay/shared'
 import { appendEvent } from '@relay/core'
+
+/** Matches packages/mcp/src/auth.ts's `resolveAgent` hashing. */
+function keyHash(key: string): string {
+  return 'sha256:' + createHash('sha256').update(key).digest('hex')
+}
 
 const DEFAULT_STATES: { name: string; category: string; color: string }[] = [
   { name: 'Triage', category: 'triage', color: '#f2994a' },
@@ -31,10 +37,18 @@ const USERS = [
   { handle: 'oncall_arjun', name: 'Arjun', color: '#eb5757', isOncall: true },
 ]
 
+/**
+ * Local-dev agent API keys. These are *not* secrets: they only unlock a
+ * localhost Postgres and are documented in `.env.example` so a real Claude Code
+ * session can be pointed at Relay's MCP server without a provisioning step.
+ * A deployment would mint per-agent keys and store only the hash.
+ */
 const AGENTS = [
-  { name: 'claude-payments', display: 'claude-payments', color: '#7c5cff', teams: ['PAY'] },
-  { name: 'claude-platform', display: 'claude-platform', color: '#7c5cff', teams: ['PLT'] },
-  { name: 'oncall-bot', display: 'oncall-bot', color: '#7c5cff', teams: ['PLT', 'PAY', 'CHK'] },
+  { name: 'claude-payments', display: 'claude-payments', color: '#7c5cff', teams: ['PAY'], key: 'rk_agent_dev_payments' },
+  { name: 'claude-platform', display: 'claude-platform', color: '#7c5cff', teams: ['PLT'], key: 'rk_agent_dev_platform' },
+  { name: 'oncall-bot', display: 'oncall-bot', color: '#7c5cff', teams: ['PLT', 'PAY', 'CHK'], key: 'rk_agent_dev_oncall' },
+  // The agent a real interactive Claude Code session authenticates as.
+  { name: 'claude-code', display: 'Claude Code', color: '#d97757', teams: ['PAY', 'PLT', 'CHK'], key: 'rk_agent_dev_claude_code' },
 ]
 
 export async function seed(databaseUrl: string) {
@@ -75,15 +89,24 @@ export async function seed(databaseUrl: string) {
     }
   }
 
+  const sandboxRepo = process.env.GITHUB_REPO ?? 'razorpayshikhar/relay-agent-sandbox'
   for (const a of AGENTS) {
     const id = newId()
     agentIds[a.name] = id
+    // `on conflict … do update` (not `do nothing`) so re-seeding an existing DB
+    // repairs the api_key_hash instead of leaving the old placeholder in place.
     await db.execute(sql`
       insert into agents (id, name, display_name, api_key_hash, avatar_color, scopes, status)
-      values (${id}, ${a.name}, ${a.display}, ${'sha256:dev'}, ${a.color},
-        ${JSON.stringify({ teams: a.teams, repos: ['razorpay/pg-router'], tools: ['*'] })}::jsonb, 'active')
-      on conflict (name) do nothing
+      values (${id}, ${a.name}, ${a.display}, ${keyHash(a.key)}, ${a.color},
+        ${JSON.stringify({ teams: a.teams, repos: ['razorpay/pg-router', sandboxRepo], tools: ['*'] })}::jsonb, 'active')
+      on conflict (name) do update set
+        api_key_hash = excluded.api_key_hash,
+        display_name = excluded.display_name,
+        scopes = excluded.scopes,
+        status = 'active'
     `)
+    const actual = await db.execute(sql`select id from agents where name = ${a.name}`)
+    agentIds[a.name] = (actual.rows[0] as { id: string }).id
   }
 
   const projectDefs = ['Webhook Reliability', 'UPI Autopay', 'Agent Rollout']

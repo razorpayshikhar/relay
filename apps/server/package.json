@@ -6,7 +6,9 @@
     "dev": "tsx watch src/index.ts",
     "test": "vitest run",
     "replay": "tsx scripts/replay.ts",
-    "reset": "tsx scripts/reset.ts"
+    "reset": "tsx scripts/reset.ts",
+    "ingest:github": "tsx scripts/ingest-github.ts",
+    "llm:smoke": "tsx scripts/llm-smoke.ts"
   },
   "dependencies": {
     "fastify": "5.2.0",

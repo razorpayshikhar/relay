@@ -19,6 +19,17 @@ export function createRelayMcpServer(db: Db, agent: AgentIdentity): McpServer {
   }
 
   server.tool(
+    'list_my_work',
+    "List the work items a human has delegated to this agent (Relay's assignee is always the accountable human; `delegate` holds the agent). Call this first in a session.",
+    { includeCompleted: z.boolean().optional() },
+    async (input) => {
+      guard('list_my_work')
+      const results = await tools.listMyWork(db, agent, input)
+      return { content: [{ type: 'text', text: JSON.stringify(results) }] }
+    },
+  )
+
+  server.tool(
     'search_work_items',
     'Search work items by title/team/state/assignee',
     { query: z.string().optional(), team: z.string().optional(), state: z.string().optional(), assignee: z.string().optional(), limit: z.number().optional() },
