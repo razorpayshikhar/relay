@@ -4,7 +4,7 @@ import { useBootstrap } from '../lib/bootstrap'
 import { useLiveRefresh } from '../lib/ws'
 import { useStore } from '../lib/store'
 import { Markdown } from '../components/Markdown'
-import { EmptyState, ListSkeleton } from '../components/primitives'
+import { EmptyState, Micro, Rule, ScreenSkeleton } from '../components/primitives'
 
 interface Standup {
   id: string
@@ -16,10 +16,28 @@ interface Standup {
   created_at: string
 }
 
-/** Reports view (spec §F7): standup digest list, on-demand "Generate"
- * (calls the real standup pipeline via POST /api/standups/generate — not a
- * stub), and a reader pane for a past digest with a "Post to Slack" action
- * separate from generation (so a human reviews before it goes out). */
+/**
+ * "The standing record" — digests. A 296px index of past digests on the left,
+ * the selected one set as an editorial page on the right: a tracked
+ * provenance eyebrow, a serif "Daily standup" heading, and the one action
+ * that matters — "Post to #payments-eng".
+ *
+ * The digest body is markdown from the F7 pipeline. `Shipped:` / `Moved:` /
+ * `Blocked:` style leading labels are lifted out into the mockup's
+ * label/value grid where they exist, and anything else renders as prose —
+ * so a differently shaped digest degrades instead of breaking.
+ */
+function splitDigest(body: string): { k: string; v: string }[] | null {
+  const lines = body.split('\n').filter((l) => l.trim())
+  const rows: { k: string; v: string }[] = []
+  for (const line of lines) {
+    const m = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?([A-Z][A-Za-z ]{2,18})(?:\*\*)?\s*:\s*(.+)$/)
+    if (!m) return null
+    rows.push({ k: m[1].trim(), v: m[2].trim() })
+  }
+  return rows.length > 0 ? rows : null
+}
+
 export function Reports() {
   const { data: boot } = useBootstrap()
   const { pushToast } = useStore()
@@ -49,9 +67,9 @@ export function Reports() {
       const r = await apiGet<{ standups: Standup[] }>('/api/standups')
       setStandups(r.standups ?? [])
       setSelectedId(res.id)
-      pushToast(`Generated ${teamKey} standup digest`)
+      pushToast(`Drafted the ${teamKey} digest`)
     } catch (err) {
-      pushToast(`Standup generation failed: ${err instanceof Error ? err.message : String(err)}`)
+      pushToast(`Couldn't generate that: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setGenerating(false)
     }
@@ -61,7 +79,7 @@ export function Reports() {
     setPosting(id)
     try {
       await apiPost(`/api/standups/${id}/post`)
-      pushToast('Posted to Slack')
+      pushToast('Posted')
       load()
     } catch (err) {
       pushToast(`Couldn't post: ${err instanceof Error ? err.message : String(err)}`)
@@ -70,74 +88,158 @@ export function Reports() {
     }
   }
 
-  const selected = standups.find((s) => s.id === selectedId) ?? null
-  const teamByIdKey = new Map(boot.teams.map((t) => [t.id, t.key]))
+  if (firstLoad) return <ScreenSkeleton rows={4} />
 
-  if (firstLoad) return <div style={{ padding: 16 }}><ListSkeleton /></div>
+  const teamByIdKey = new Map(boot.teams.map((t) => [t.id, t.key]))
+  const selected = standups.find((s) => s.id === selectedId) ?? standups[0] ?? null
+  const selectedTeamKey = selected ? (selected.team_key ?? teamByIdKey.get(selected.team_id) ?? '?') : null
+  const channel = selected
+    ? (boot.teams.find((t) => t.key === selectedTeamKey)?.slack_channel ?? `#${String(selectedTeamKey).toLowerCase()}-eng`)
+    : null
+  const rows = selected ? splitDigest(selected.body) : null
 
   return (
-    <div style={{ padding: 16, display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <h1 style={{ fontSize: 15, fontWeight: 590, margin: 0, color: 'var(--text-primary)' }}>Reports</h1>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <select className="input" style={{ width: 100 }} value={teamKey} onChange={(e) => setTeamKey(e.target.value)}>
-              {boot.teams.map((t) => (
-                <option key={t.id} value={t.key}>
-                  {t.key}
-                </option>
-              ))}
-            </select>
-            <button className="btn btn-primary" disabled={generating} onClick={generate}>
-              {generating ? 'Generating…' : 'Generate'}
-            </button>
-          </div>
-        </div>
+    <div className="screen" style={{ display: 'grid', gridTemplateColumns: '296px 1fr', gap: 56 }}>
+      <div style={{ minWidth: 0 }}>
+        <Micro style={{ marginBottom: 12 }}>Digests</Micro>
+        <h1 className="display" style={{ fontSize: 34, lineHeight: 1.06, margin: '0 0 24px' }}>
+          The standing
+          <br />
+          record
+        </h1>
 
-        {standups.length === 0 ? (
-          <EmptyState
-            title="No standups yet"
-            description={'Click "Generate" to run the F7 digest pipeline on demand, or wait for the 09:30 IST cron to post one automatically.'}
-          />
-        ) : (
-          standups.map((s) => (
+        {standups.map((s, i) => {
+          const active = selected?.id === s.id
+          return (
             <div
               key={s.id}
-              className="card"
-              style={{ marginBottom: 8, cursor: 'pointer', borderColor: selectedId === s.id ? 'var(--accent)' : undefined }}
+              role="button"
+              tabIndex={0}
               onClick={() => setSelectedId(s.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') setSelectedId(s.id)
+              }}
+              style={{
+                padding: '14px 0 14px 14px',
+                borderTop: '1px solid var(--rule)',
+                borderBottom: i === standups.length - 1 ? '1px solid var(--rule)' : undefined,
+                cursor: 'pointer',
+                background: active ? 'var(--wash)' : undefined,
+                boxShadow: active ? 'inset 2px 0 0 var(--accent)' : undefined,
+              }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ fontSize: 13 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontSize: 13.5, color: 'var(--ink)' }}>
                   {s.team_key ?? teamByIdKey.get(s.team_id) ?? '?'} · {s.date}
-                </strong>
-                <span className="pill" style={{ color: s.posted_to_slack ? 'var(--green)' : 'var(--text-muted)' }}>
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    letterSpacing: '0.12em',
+                    textTransform: 'uppercase',
+                    color: s.posted_to_slack ? 'var(--good)' : 'var(--flag)',
+                  }}
+                >
                   {s.posted_to_slack ? 'posted' : 'draft'}
                 </span>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-faint)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {s.body.replace(/\n/g, ' ').slice(0, 160)}
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--ink-faint)',
+                  marginTop: 5,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {s.body.replace(/[\n*#]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)}
               </div>
             </div>
-          ))
-        )}
+          )
+        })}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 20 }}>
+          <select
+            className="input"
+            style={{ width: 84, fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '7px 8px' }}
+            value={teamKey}
+            onChange={(e) => setTeamKey(e.target.value)}
+            aria-label="Team to generate a digest for"
+          >
+            {boot.teams.map((t) => (
+              <option key={t.id} value={t.key}>
+                {t.key}
+              </option>
+            ))}
+          </select>
+          <button className="btn" disabled={generating} onClick={generate}>
+            {generating ? 'Generating…' : `Generate for ${teamKey}`}
+          </button>
+        </div>
       </div>
 
-      {selected && (
-        <div className="card" style={{ width: 380, flexShrink: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <strong style={{ fontSize: 13 }}>
-              {selected.team_key ?? teamByIdKey.get(selected.team_id)} · {selected.date}
-            </strong>
-            {!selected.posted_to_slack && (
-              <button className="btn btn-primary" disabled={posting === selected.id} onClick={() => postToSlack(selected.id)}>
-                Post to Slack
-              </button>
+      <div style={{ minWidth: 0 }}>
+        {!selected ? (
+          <EmptyState
+            eyebrow="The standing record"
+            title="Nothing on the record yet."
+            description="Generate a digest and it lands here as a draft. The 09:30 IST run does the same thing on a schedule — a human still posts it."
+          />
+        ) : (
+          <>
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 20, paddingBottom: 16 }}>
+              <div style={{ minWidth: 0 }}>
+                <Micro style={{ marginBottom: 10 }}>
+                  {[boot.teams.find((t) => t.key === selectedTeamKey)?.name ?? selectedTeamKey, selected.date, selected.posted_to_slack ? 'posted' : 'draft']
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Micro>
+                <h2 className="display" style={{ fontSize: 36, lineHeight: 1.04 }}>
+                  Daily standup
+                </h2>
+              </div>
+              {!selected.posted_to_slack && (
+                <button className="btn btn-primary" disabled={posting === selected.id} onClick={() => postToSlack(selected.id)}>
+                  {posting === selected.id ? 'Posting…' : `Post to ${channel}`}
+                </button>
+              )}
+            </div>
+            <Rule strong style={{ marginBottom: 26 }} />
+
+            {rows ? (
+              rows.map((r, i) => (
+                <div
+                  key={i}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '110px 1fr',
+                    gap: 26,
+                    alignItems: 'baseline',
+                    padding: '15px 0',
+                    borderBottom: '1px solid var(--rule)',
+                  }}
+                >
+                  <span style={{ fontSize: 10.5, letterSpacing: '0.13em', textTransform: 'uppercase', color: 'var(--ink-faint)' }}>
+                    {r.k}
+                  </span>
+                  <span style={{ fontSize: 14.5, lineHeight: 1.6, color: 'var(--ink-2)', maxWidth: '62ch', textWrap: 'pretty' }}>{r.v}</span>
+                </div>
+              ))
+            ) : (
+              <Markdown
+                text={selected.body}
+                style={{ fontSize: 14.5, lineHeight: 1.7, color: 'var(--ink-2)', maxWidth: '62ch' }}
+              />
             )}
-          </div>
-          <Markdown text={selected.body} style={{ fontSize: 13, color: 'var(--text-secondary)' }} />
-        </div>
-      )}
+
+            <div style={{ marginTop: 26, fontSize: 12, color: 'var(--ink-faint)', maxWidth: '58ch', lineHeight: 1.6 }}>
+              Generated from the event log at 09:30 IST. A human posts it — the pipeline never speaks for the team on its
+              own.
+            </div>
+          </>
+        )}
+      </div>
     </div>
   )
 }
