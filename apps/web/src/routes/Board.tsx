@@ -289,6 +289,7 @@ export function Board({ team }: { team?: string }) {
                 className={`board-drop${dragOverState === s.id ? ' drag-over' : ''}`}
                 onDragOver={(e) => {
                   e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
                   setDragOverState(s.id)
                 }}
                 onDragLeave={() => setDragOverState((cur) => (cur === s.id ? null : cur))}
@@ -306,11 +307,23 @@ export function Board({ team }: { team?: string }) {
                       key={item.id}
                       className={`board-card${dragId === item.id ? ' dragging' : ''}`}
                       draggable
-                      onDragStart={() => setDragId(item.id)}
-                      onDragEnd={() => setDragId(null)}
+                      onDragStart={(e) => {
+                        // WebKit refuses to start a drag unless dragstart puts
+                        // something on the dataTransfer. Chrome is lenient, so
+                        // this looked fine in the browser and did nothing at all
+                        // in the Tauri desktop shell (WKWebView).
+                        e.dataTransfer.setData('text/plain', item.id)
+                        e.dataTransfer.effectAllowed = 'move'
+                        setDragId(item.id)
+                      }}
+                      onDragEnd={() => {
+                        setDragId(null)
+                        setDragOverState(null)
+                      }}
                       onDragOver={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
+                        e.dataTransfer.dropEffect = 'move'
                       }}
                       onDrop={(e) => {
                         e.preventDefault()
