@@ -120,12 +120,24 @@ export function Board({ team }: { team?: string }) {
   }
   for (const list of byState.values()) list.sort((a, b) => sortOrderNum(a) - sortOrderNum(b))
 
-  async function moveTo(stateId: string, dropIndex: number) {
-    if (!dragId) return
-    const item = items.find((i) => i.id === dragId)
+  /**
+   * `movedId` comes from the drop event's dataTransfer, not from React state.
+   * `dragId` is set in `dragstart`, and a drop handler can run before React has
+   * re-rendered with it — and in WebKit `dragend` sometimes fires *before*
+   * `drop`, clearing it outright. Either way `moveTo` saw null and silently did
+   * nothing, which is why the board looked broken while every handler was
+   * firing correctly. The dataTransfer payload is the one value guaranteed to
+   * survive the whole gesture; state is only a fallback.
+   */
+  async function moveTo(stateId: string, dropIndex: number, movedId?: string) {
+    const id = movedId || dragId
+    if (!id) return
+    const item = items.find((i) => i.id === id)
     setDragOverState(null)
+    setDragId(null)
     if (!item) return
-    const colItems = (byState.get(stateId) ?? []).filter((i) => i.id !== dragId)
+    if (item.state_id === stateId && dropIndex < 0) return
+    const colItems = (byState.get(stateId) ?? []).filter((i) => i.id !== id)
     const before = colItems[dropIndex - 1]
     const after = colItems[dropIndex]
     const body: Record<string, unknown> = {
@@ -137,10 +149,9 @@ export function Board({ team }: { team?: string }) {
       body.stateId = stateId
       body.category = s?.category
     }
-    setItems((prev) => prev.map((i) => (i.id === dragId ? { ...i, state_id: stateId } : i)))
-    setDragId(null)
+    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, state_id: stateId } : i)))
     try {
-      await patchItem(dragId, body)
+      await patchItem(id, body)
       load()
     } catch {
       load()
@@ -295,7 +306,7 @@ export function Board({ team }: { team?: string }) {
                 onDragLeave={() => setDragOverState((cur) => (cur === s.id ? null : cur))}
                 onDrop={(e) => {
                   e.preventDefault()
-                  moveTo(s.id, colItems.length)
+                  moveTo(s.id, colItems.length, e.dataTransfer.getData('text/plain'))
                 }}
               >
                 {colItems.map((item, idx) => {
@@ -328,7 +339,7 @@ export function Board({ team }: { team?: string }) {
                       onDrop={(e) => {
                         e.preventDefault()
                         e.stopPropagation()
-                        moveTo(s.id, idx)
+                        moveTo(s.id, idx, e.dataTransfer.getData('text/plain'))
                       }}
                       onClick={() => navigate(`/issue/${item.identifier}`)}
                       onKeyDown={(e) => {
