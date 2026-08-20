@@ -30,20 +30,22 @@ export function PeekModal() {
             <IssueDetailContent
               identifier={peekIdentifier}
               headerExtra={
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Dialog.Title style={{ fontSize: 12, color: 'var(--text-muted)' }}>Peek</Dialog.Title>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 26 }}>
+                  <Dialog.Title asChild>
+                    <span className="micro">A quick look</span>
+                  </Dialog.Title>
+                  <div style={{ display: 'flex', gap: 18 }}>
                     <button
-                      className="btn"
+                      className="btn-quiet"
                       onClick={() => {
                         navigate(`/issue/${peekIdentifier}`)
                         setPeekIdentifier(null)
                       }}
                     >
-                      Open full ↗
+                      Open the thread
                     </button>
-                    <button className="btn" onClick={() => setPeekIdentifier(null)}>
-                      Close
+                    <button className="btn-quiet" onClick={() => setPeekIdentifier(null)}>
+                      Close esc
                     </button>
                   </div>
                 </div>

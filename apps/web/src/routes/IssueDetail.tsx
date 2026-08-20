@@ -6,8 +6,8 @@ export function IssueDetail({ identifier }: { identifier: string }) {
     <IssueDetailContent
       identifier={identifier}
       headerExtra={
-        <Link to="/issues" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          ← Back to issues
+        <Link to="/issues" className="back-link">
+          ← The ledger
         </Link>
       }
     />
