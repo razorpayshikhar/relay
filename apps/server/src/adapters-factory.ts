@@ -1,12 +1,27 @@
 import type { Db } from '@relay/db'
-import type { Adapters, LLMPort, GitHubPort } from '@relay/adapters'
+import type {
+  Adapters,
+  LLMPort,
+  GitHubPort,
+  CodingAgentPort,
+  GitPort,
+  PullRequestPort,
+  SlackPort,
+} from '@relay/adapters'
 import {
   createSimGitHub,
   createSimSlack,
   createFixtureLLM,
   createRealLLM,
   createRealGitHub,
+  createRealSlack,
   createTrgmEmbeddings,
+  createSimCodingAgent,
+  createSimGit,
+  createSimPullRequests,
+  createRealCodingAgent,
+  createRealGit,
+  createRealPullRequests,
 } from '@relay/adapters'
 import type { RelayConfig } from './config'
 
@@ -18,8 +33,10 @@ import type { RelayConfig } from './config'
  *   "sim LLM" *is* the fixture adapter; `fixture` is just the explicit spelling).
  * - `LLM_MODE=real` → the locally-authenticated `claude` CLI in headless mode.
  * - `GITHUB_MODE=real` → live REST API using the `gh` CLI's token.
- * - `SLACK_MODE=real` → still unimplemented (no Slack credential in this
- *   environment); asking for it is a hard error rather than a silent downgrade.
+ * - `SLACK_MODE=real` → live Slack Web API with the bot token from the
+ *   environment (outbound), plus a Socket Mode connection started in
+ *   `index.ts` (inbound). Missing credentials throw a `SlackConfigError` here,
+ *   at boot, rather than mid-pipeline.
  */
 export function createLLM(config: RelayConfig): LLMPort {
   if (config.modes.llm === 'real') {
@@ -36,15 +53,54 @@ export function createGitHub(db: Db, config: RelayConfig): GitHubPort {
   return config.modes.github === 'real' ? createRealGitHub({ logger: config.logger }) : createSimGitHub(db)
 }
 
-export function createAdapters(db: Db, config: RelayConfig): Adapters {
-  if (config.modes.slack === 'real') {
-    throw new Error(
-      'SLACK_MODE=real is not implemented (no Slack credential in this environment) — set SLACK_MODE=sim',
-    )
+/**
+ * The three ports an autonomous agent run needs, switched by the same
+ * `GITHUB_MODE` that switches the review surface — so "can this run reach the
+ * network?" has exactly one answer per process and the autonomy gate
+ * (`agent-run/guards.ts`) is aligned with it by construction.
+ *
+ * Sim mode is not a stub: a scripted session narrates through the real MCP
+ * tools, the "commit" is a deterministic sha over the diff, and the PR lands in
+ * `sim_state` where the existing sim `GitHubPort.getPR` reads it, so the F3
+ * decomposition pipeline consumes it unchanged.
+ */
+export interface AgentWorkAdapters {
+  coding: CodingAgentPort
+  git: GitPort
+  pullRequests: PullRequestPort
+}
+
+export function createAgentWorkAdapters(db: Db, config: RelayConfig): AgentWorkAdapters {
+  if (config.modes.github === 'real') {
+    return {
+      coding: createRealCodingAgent({ logger: config.logger }),
+      git: createRealGit({ logger: config.logger }),
+      pullRequests: createRealPullRequests({ logger: config.logger }),
+    }
   }
   return {
+    coding: createSimCodingAgent(),
+    git: createSimGit({ repo: config.agentRun.sandboxRepo }),
+    pullRequests: createSimPullRequests(db),
+  }
+}
+
+export function createSlack(db: Db, config: RelayConfig): SlackPort {
+  if (config.modes.slack !== 'real') return createSimSlack(db)
+  // `createRealSlack` reads SLACK_BOT_TOKEN eagerly and throws a
+  // SlackConfigError naming the missing variable, so a misconfigured real mode
+  // dies at startup instead of silently posting nowhere.
+  return createRealSlack({
+    botToken: config.slack.botToken || undefined,
+    defaultChannel: config.slack.defaultChannel || undefined,
+    logger: config.logger,
+  })
+}
+
+export function createAdapters(db: Db, config: RelayConfig): Adapters {
+  return {
     github: createGitHub(db, config),
-    slack: createSimSlack(db),
+    slack: createSlack(db, config),
     llm: createLLM(config),
     embeddings: createTrgmEmbeddings(db),
   }

@@ -2,8 +2,9 @@ import type { FastifyInstance } from 'fastify'
 import { appendEvent } from '@relay/core'
 import { newId } from '@relay/shared'
 import type { PipelineCtx } from '../bus'
-import { verifyGithubSignature, verifySlackSignature } from '../webhook-sig'
+import { verifyGithubSignature, verifySlackSignature, slackTimestampFresh } from '../webhook-sig'
 import { prEventInput, type PrEventKind } from '../github-events'
+import { slackEventInput } from '../slack-events'
 
 /**
  * Inbound webhooks. Signature verification is always on (even in sim mode —
@@ -61,6 +62,16 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: PipelineCtx) {
     },
   })
 
+  /**
+   * Slack **HTTP Events API** — the documented *alternative* to Socket Mode.
+   * Socket Mode (`ingest/slack-socket.ts`) is the default inbound path because
+   * it needs no public URL; this route stays because someone running a tunnel
+   * (ngrok/cloudflared) may prefer it, and because sim mode's demo panel and
+   * replay CLI drive Relay through exactly this door.
+   *
+   * Both paths hand the identical body to `slackEventInput()`, so there is one
+   * translator and the two transports cannot drift.
+   */
   app.post('/webhooks/slack', {
     config: { rawBody: true },
     handler: async (req, reply) => {
@@ -70,33 +81,28 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       if (!verifySlackSignature(ctx.config.secrets.slackSigning, raw, ts, sig)) {
         return reply.code(401).send({ error: 'invalid signature' })
       }
+      // A valid signature never expires, so freshness is a separate check: past
+      // the replay window a captured delivery is refused even though its HMAC
+      // still verifies.
+      if (!slackTimestampFresh(ts)) {
+        return reply.code(401).send({ error: 'stale timestamp (replay window)' })
+      }
       const body = req.body as any
-      const eventId = body.event_id ?? newId()
 
-      let type: string
-      let payload: unknown
-      if (body.type === 'reaction_added' || body.event?.type === 'reaction_added') {
-        const e = body.event ?? body
-        type = 'slack.reaction_added'
-        payload = { channel: e.item.channel, ts: e.item.ts, reaction: e.reaction, userId: e.user }
-      } else if (body.type === 'block_actions' || body.actions) {
-        type = 'slack.interactive'
-        payload = body
-      } else {
-        type = 'slack.message'
-        const e = body.event ?? body
-        payload = { channel: e.channel, ts: e.ts, threadTs: e.thread_ts, userId: e.user, text: e.text }
+      // Slack's one-time URL ownership handshake, performed when you paste the
+      // Request URL into the app config. Must echo `challenge` verbatim.
+      if (body.type === 'url_verification') {
+        return reply.send({ challenge: body.challenge })
       }
 
-      const { event } = await appendEvent(ctx.db, {
-        source: 'slack',
-        type,
-        actorType: 'human',
-        actorId: (payload as any).userId ?? 'unknown',
-        dedupeKey: `slack:${eventId}`,
+      const input = slackEventInput(body, {
+        dedupeKey: `slack:${body.event_id ?? newId()}`,
         via: body.via === 'replay' ? 'replay' : 'live',
-        payload,
+        botUserId: ctx.config.slack.botUserId,
       })
+      if (!input) return reply.send({ ok: true, skipped: true })
+
+      const { event } = await appendEvent(ctx.db, input)
       return reply.send({ ok: true, seq: event.seq })
     },
   })

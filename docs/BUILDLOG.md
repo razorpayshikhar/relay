@@ -954,3 +954,198 @@ fixture slug matching, every authored fixture, the real adapter's ask path; 36
 server: the pure helpers, context assembly against a real DB, the action/citation
 sanitizers, and the route including "asking a question appends no event" and "the
 proposed action maps onto an endpoint that really exists").
+
+---
+
+## Real Slack — `SLACK_MODE=real`, both directions (2026-08-20)
+
+Slack was the last sim-only port (`slack/real.ts` didn't exist;
+`createAdapters` threw for `SLACK_MODE=real`). Both directions are now built.
+**Sim is still the default and unchanged** — `demo-flow.test.ts` passes
+untouched, and nothing in sim mode reads a Slack env var.
+
+Runbook: **`docs/SLACK_SETUP.md`** (scopes, Socket Mode toggles, event
+subscriptions, channel id, env vars, troubleshooting). One-command check:
+`pnpm --filter @relay/server slack:smoke`.
+
+### Outbound — Web API, plain `fetch`, no SDK
+
+- `packages/adapters/src/slack/web.ts` — the Slack twin of `github/rest.ts`.
+  Form-encoded POSTs to `https://slack.com/api/*`, bearer token, cursor
+  pagination, and the two Slack-specific hazards handled explicitly:
+  - **HTTP 200 is not success.** Every response is checked for `ok:false`, and
+    the thrown `SlackApiError` carries Slack's own error string
+    (`channel_not_found`, `missing_scope`, `not_in_channel`, …) — those strings
+    *are* the diagnosis. `missing_scope` additionally reports Slack's `needed`
+    vs `provided` and says "reinstall".
+  - **Rate limits honour `Retry-After`**, whether they arrive as HTTP 429 or as
+    `ok:false, error:"ratelimited"` on a 200. Bounded retries (default 2), with
+    a `sleep` injection seam so the tests don't actually wait.
+  - A non-JSON body (5xx HTML, proxy) becomes `http_<status>`, not a parse crash.
+- `packages/adapters/src/slack/real.ts` — the port. `@slack/web-api` was
+  deliberately not added: the SDK's value is retry/pagination/typing, and the
+  five methods Relay needs are ~120 lines against `fetch`.
+- **`SlackPort` grew from 2 methods to 5**: `addReaction`, `resolveChannel`,
+  `lookupUser` alongside `postMessage`/`fetchThread`. Sim implements all five, and
+  a test asserts `Object.keys(real) === Object.keys(sim)` (same pattern as the
+  GitHub adapters). `postMessage` covers both a top-level post and a threaded
+  reply via `threadTs` — one method, as the port always was.
+- **Channel references are normalised to ids inside the adapter.** Relay's
+  `teams.slack_channel` holds `#payments-eng`-style names, `chat.postMessage`'s
+  name support is deprecated and `conversations.replies` never accepted names.
+  So a name is resolved through `conversations.list` (asking for
+  `public_channel,private_channel`) and memoised per process; an id short-circuits
+  with no round trip at all. Existing seed data therefore works in real mode with
+  no pipeline changes.
+- **`addReaction` treats `already_reacted` as success.** Side effects are
+  claim-first, but a crash between the claim append and the API call means a
+  retry can re-add — making that a no-op keeps the retry honest. Sim has the
+  same contract.
+
+### Inbound — Socket Mode is the default path
+
+`packages/adapters/src/slack/socket.ts`. Socket Mode, not the Events API,
+because **it needs no public URL and no tunnel** — the right shape for a laptop
+demo, exactly the same reasoning that made real-mode GitHub a poller.
+
+`apps.connections.open` (app-level token) → `wss://` → `hello` → envelopes.
+**Every envelope is acked before any work happens** (Slack redelivers anything
+unacked after 3s, and an `appendEvent` + pipeline dispatch can outlive that
+budget); a handler that throws is logged and swallowed so one bad event can't
+kill the connection. `disconnect` envelopes and unexpected closes both reconnect
+with exponential backoff + **full jitter**, capped at 30s and reset on `hello`.
+No `ws` dependency — Node 22+ has a global `WebSocket`, injected via a
+`MinimalSocket` seam so tests use a double.
+
+`apps/server/src/ingest/slack-socket.ts` is the ingester (envelope →
+`appendEvent`), started from `index.ts` when `SLACK_MODE=real` **and**
+`SLACK_APP_TOKEN` is set; if the mode is real but the token is absent the server
+logs a specific warning at boot (outbound works, nothing inbound arrives) rather
+than looking healthy.
+
+**One translator for both transports.** `apps/server/src/slack-events.ts` is the
+single `slack.*` payload builder — the same relationship `github-events.ts` has
+with the webhook + poller. `routes/webhooks.ts` was refactored onto it (its
+inline translation is gone), so Socket Mode is a *transport*, not a second code
+path. Both derive `dedupeKey` from Slack's own `event_id`, so running Socket Mode
+and a tunnelled webhook simultaneously processes each event **once**. Translated:
+`reaction_added` (the 🎫 → F2), `message`, `app_mention` (new type), `block_actions`.
+Anything else returns `null` → the route 200s `{skipped:true}` and the socket acks.
+
+- **Echo filter, and why it matters.** Relay posts drafts into threads. A bot
+  message ingested as a new `slack.message` is an unbounded, *silent* feedback
+  loop, so messages with a `bot_id` — or authored by `SLACK_BOT_USER_ID` — are
+  dropped, as are `channel_join`/`message_changed`/`message_deleted` subtypes.
+
+### HTTP Events API kept as the documented alternative
+
+`POST /webhooks/slack` still works, and gained the two things it was missing:
+
+- the **`url_verification` challenge** handshake (echoes `challenge` verbatim),
+  which is what makes pasting a Request URL into the app config go green;
+- a **replay window**. `verifySlackSignature` was signature-only, and a valid
+  HMAC never expires, so a captured delivery could be replayed at will. Added
+  `slackTimestampFresh()` (±300s, symmetric — a future-dated timestamp is just as
+  suspicious) as a *separate* function rather than folding it into the verifier,
+  so "authentic bytes" and "fresh delivery" stay independently testable and the
+  existing `webhook-sig.test.ts` needed no change. The replay CLI and `/demo`
+  panel already sign with live timestamps, so sim mode is unaffected.
+
+### Architecture invariants held
+
+- Every state change still goes through `appendEvent()`. The ingester only
+  appends; it never calls a `SlackPort` method.
+- **No adapter call was added to any reducer.** Outbound Slack stays in pipelines
+  behind `claimOnce`, so `pnpm rebuild` replays the whole log without firing a
+  single message at a live workspace. This is the constraint the whole design
+  bends around.
+- One pipeline, two implementations behind one port, selected by `SLACK_MODE`.
+  No `if (mode === 'real')` anywhere outside the factory and the two startup
+  guards.
+
+### `.env` is now actually read (`apps/server/src/env.ts`)
+
+Relay had **no `.env` loader**: every earlier real-mode credential came from
+somewhere else (`gh auth token`, the logged-in `claude` CLI), so `.env` was
+documentation and the runbooks passed variables inline. Slack's tokens have
+nowhere else to live and `.env` is where the docs say to paste them — without a
+loader `slack:smoke` would have worked (inline vars) while the *server* saw
+nothing, which is the worst possible split. `loadDotEnv()` uses Node's built-in
+`process.loadEnvFile` (no `dotenv` dependency), is called from `index.ts` and the
+smoke script, treats a missing file as fine, and **lets real shell env win** — so
+`SLACK_MODE=real pnpm …` still overrides the file and CI is untouched.
+Caveat: `SLACK_API_URL` (a test-only override) is read at module load, before the
+loader runs, so it must come from the shell.
+
+### Verified
+
+- `pnpm verify` green: **337 tests, 0 type errors** across 7 test-bearing
+  packages (web 30 · shared 2 · core 38 · db 2 · adapters 130 · mcp 10 ·
+  server 125). Slack contributed **64 new tests** — 43 in adapters (31 web
+  client + real port, 12 Socket Mode client) and 21 in server (translator,
+  webhook route incl. the replay-window rejection, freshness helper, ingester).
+  The rest of the growth from 153 is other agents' work landing in the same
+  window.
+- **`slack:smoke` refuses gracefully with no credentials** — names each missing
+  variable, says where in the Slack UI to get it, points at the runbook, exits 2,
+  and never touches the network. Confirmed by running it with the vars unset.
+- **The whole outbound smoke path walked green against a local stub** of
+  `slack.com/api` (`SLACK_API_URL` override): `auth.test` → channel resolve →
+  post → threaded reply → reaction → thread read-back → `apps.connections.open`.
+- **The inbound path walked green with a real WebSocket handshake** against a
+  local `ws` server: `apps.connections.open` → global `WebSocket` connect →
+  `hello` → `events_api` envelope → **ack observed on the server side** →
+  `slack.reaction_added` row in Postgres with `dedupe_key = slack:EvLive1`. This
+  exercised the real client and the real ingester, not a mock.
+- `demo-flow.test.ts` (5-act sim demo) passes **untouched**.
+
+### Not verified — needs the user's credentials
+
+**Nothing was posted to a live Slack workspace.** No token, signing secret or
+app token was requested, guessed, read from a secret store, or hardcoded — every
+credential is read from env at call time. So these remain unproven until the user
+runs `slack:smoke` with their own values:
+
+- that the specific scope set is sufficient in a real workspace (in particular
+  `groups:history`/`groups:read` against the private `#relay-hack`);
+- real Slack's exact `ok:false` strings and `Retry-After` behaviour under a
+  genuine rate limit;
+- a real `apps.connections.open` → `wss://slack.com` connection and real event
+  delivery latency;
+- whether the workspace's existing "Common Platform Agent" app is one the user
+  can retrieve a bot token for at all — if it's managed by an internal agent
+  platform, its token lives in that platform's secret store and the fix is a
+  dedicated Relay app. `docs/SLACK_SETUP.md` §6 covers both cases, and
+  `slack:smoke` prints that exact diagnosis when `auth.test` returns
+  `invalid_auth`/`not_authed`.
+
+### Deviations / notes
+
+- **`SlackPort` is a breaking interface widening** (2 → 5 methods). Only the two
+  factories construct it, both updated; no pipeline signature changed.
+- **`groups:read` was added to the scope list** in the brief. Without it a
+  *private* channel can't be found by name and `is_member` can't be read — and
+  the failure mode is a silent empty list, not an error.
+- **`SLACK_BOT_USER_ID` is a new, optional env var** not in the brief's list. It
+  is not a credential (it's public), and it's how the echo filter works when a
+  message arrives with a `user` rather than a `bot_id`. `slack:smoke` prints the
+  value to paste.
+- **Three other agents were working this repo concurrently, so five shared files
+  carry their in-flight edits into the Slack commit**: `packages/adapters/src/
+  types.ts` (`LLMPort.ask`), `packages/adapters/src/index.ts` +
+  `apps/server/src/adapters-factory.ts` + `apps/server/src/config.ts` +
+  `apps/server/src/index.ts` (the agent-run/agentwork feature) and
+  `apps/server/package.json` (`@relay/mcp` dep). Their hunks interleave with the
+  Slack hunks in the same import lists and object literals, so splitting them
+  would have meant rewriting their code. Nothing was reverted and nothing was
+  lost — but **that commit's snapshot does not build on its own**, because those
+  files import modules (`./agent-run/*`, `./agentwork/*`) that were still
+  untracked and belong to the agents who own them. It reconciles as soon as they
+  commit. The *working tree* was green throughout: `pnpm verify` 337 tests.
+- **Nothing was added to `apps/web`.** The `/demo` panel's Slack column still
+  drives sim mode through `/api/demo/*`; a real-mode control surface wasn't in
+  scope. `sim`'s `addReaction` does persist reactions into `sim_state` so a panel
+  could render them.
+- **Slash commands and interactive acks are translated but not handled.**
+  `slack.interactive` is appended (as it always was); nothing consumes it yet,
+  and Socket Mode's `accepts_response_payload` path is not used.

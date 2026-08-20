@@ -20,6 +20,29 @@ export function verifySlackSignature(
   return safeCompare(expected, header)
 }
 
+/**
+ * Slack's recommended replay window: reject anything whose
+ * `x-slack-request-timestamp` is more than 5 minutes from now. A valid signature
+ * is valid forever, so without this a captured request can be replayed at will.
+ * Kept as its own function rather than folded into `verifySlackSignature` so
+ * "the bytes are authentic" and "this delivery is fresh" stay separately
+ * testable — and so the replay CLI (which signs with a live timestamp) is
+ * unaffected.
+ */
+export const SLACK_REPLAY_WINDOW_S = 300
+
+export function slackTimestampFresh(
+  timestamp: string | undefined,
+  opts: { maxAgeS?: number; nowMs?: number } = {},
+): boolean {
+  if (!timestamp) return false
+  const ts = Number(timestamp)
+  if (!Number.isFinite(ts)) return false
+  const nowS = Math.floor((opts.nowMs ?? Date.now()) / 1000)
+  // Symmetric: a future-dated timestamp is just as suspicious as a stale one.
+  return Math.abs(nowS - ts) <= (opts.maxAgeS ?? SLACK_REPLAY_WINDOW_S)
+}
+
 function safeCompare(a: string, b: string): boolean {
   const bufA = Buffer.from(a)
   const bufB = Buffer.from(b)

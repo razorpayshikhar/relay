@@ -8,7 +8,8 @@
     "replay": "tsx scripts/replay.ts",
     "reset": "tsx scripts/reset.ts",
     "ingest:github": "tsx scripts/ingest-github.ts",
-    "llm:smoke": "tsx scripts/llm-smoke.ts"
+    "llm:smoke": "tsx scripts/llm-smoke.ts",
+    "slack:smoke": "tsx scripts/slack-smoke.ts"
   },
   "dependencies": {
     "fastify": "5.2.0",
@@ -17,6 +18,7 @@
     "@relay/db": "workspace:*",
     "@relay/core": "workspace:*",
     "@relay/adapters": "workspace:*",
+    "@relay/mcp": "workspace:*",
     "drizzle-orm": "0.36.4",
     "pg": "8.13.1",
     "node-cron": "3.0.3"

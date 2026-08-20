@@ -53,9 +53,35 @@ export interface SlackMessage {
   blocks?: unknown
 }
 
+export interface SlackChannel {
+  /** Slack's own channel id (`C…`/`G…`). Always unambiguous — prefer it. */
+  id: string
+  /** Channel name without the leading `#`. */
+  name: string
+  isPrivate: boolean
+  /** Whether the bot user is a member. `false` on a private channel means every
+   * read comes back silently empty — the bot has to be invited first. */
+  isMember: boolean
+}
+
+export interface SlackUser {
+  id: string
+  /** Slack handle (`users.info` → `name`). */
+  name: string
+  displayName: string
+  isBot: boolean
+  tz?: string
+}
+
 export interface SlackPort {
   postMessage(a: { channel: string; text: string; blocks?: unknown; threadTs?: string }): Promise<{ ts: string }>
   fetchThread(channel: string, threadTs: string): Promise<SlackMessage[]>
+  /** Emoji `name` without colons (`ticket`, not `:ticket:`). Idempotent — an
+   * already-present reaction is a success, so a claim-first retry is safe. */
+  addReaction(a: { channel: string; ts: string; name: string }): Promise<void>
+  /** Accepts an id (`C0…`), a `#name` or a bare `name`. */
+  resolveChannel(nameOrId: string): Promise<SlackChannel>
+  lookupUser(userId: string): Promise<SlackUser>
 }
 
 export interface LLMPort {

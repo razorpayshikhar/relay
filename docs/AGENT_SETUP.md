@@ -206,14 +206,17 @@ Then:
   in the PR comment. False-block beats false-clear.
 - **Never point `GITHUB_REPO` at a `razorpay/*` org repo.** The real adapter
   writes comments and reviews.
-- **`SLACK_MODE=real` is not implemented** and is a hard error rather than a
-  silent downgrade.
+- **`SLACK_MODE=real` is implemented** — live Web API outbound, Socket Mode
+  inbound, no tunnel needed. It needs four `SLACK_*` env vars; see
+  **`docs/SLACK_SETUP.md`** and verify them in one command with
+  `pnpm --filter @relay/server slack:smoke`. Sim stays the default.
 
 ## 5. Handy commands
 
 ```bash
 pnpm --filter @relay/server llm:smoke                 # real LLM, all 7 callsites
 pnpm --filter @relay/server llm:smoke decomposeDiff   # just one
+pnpm --filter @relay/server slack:smoke               # real Slack, both directions
 pnpm --filter @relay/server ingest:github --once      # one poll tick, print what it emitted
 pnpm --filter @relay/server reset                     # wipe + reseed (fixtures + agent keys)
 pnpm verify                                           # typecheck + all tests (CLI/HTTP mocked)
