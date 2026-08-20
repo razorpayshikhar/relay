@@ -97,7 +97,7 @@
   padding: 38px 56px 60px;
 }
 
-/* The reading column for prose and threads. */
+/* The reading column for prose and issue bodies. */
 .reading {
   max-width: 660px;
 }
@@ -309,7 +309,7 @@ select.input {
   line-height: 1.6;
 }
 
-/* A bare input that reads as running text, not a form control — the thread's
+/* A bare input that reads as running text, not a form control — the issue's
    "Add to the record…" composer and the palette's query line. */
 .input-bare {
   width: 100%;

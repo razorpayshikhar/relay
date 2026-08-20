@@ -240,7 +240,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
           }
           action={
             <button className="btn btn-primary" onClick={() => openCreateDialog({})}>
-              New thread
+              New issue
             </button>
           }
         />

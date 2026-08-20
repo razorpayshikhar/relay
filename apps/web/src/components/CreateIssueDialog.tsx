@@ -8,11 +8,11 @@ import { navigate } from '../lib/router'
 import { Micro, Rule } from './primitives'
 
 /**
- * `c` (new thread) and `⌘⇧O` (new sub-thread) both open this. `createDialog`
+ * `c` (new issue) and `⌘⇧O` (new sub-issue) both open this. `createDialog`
  * in the global store carries optional prefill (team/project/parent) so both
  * entry points share one implementation.
  *
- * The title is a bare serif line, not a boxed input — a new thread starts as
+ * The title is a bare serif line, not a boxed input — a new issue starts as
  * a sentence, matching the palette's prompt.
  */
 export function CreateIssueDialog() {
@@ -60,7 +60,7 @@ export function CreateIssueDialog() {
       closeCreateDialog()
       navigate(`/issue/${res.identifier}`)
     } catch (err) {
-      pushToast(`Couldn't open that thread: ${err instanceof Error ? err.message : String(err)}`)
+      pushToast(`Couldn't create that issue: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setSubmitting(false)
     }
@@ -72,7 +72,7 @@ export function CreateIssueDialog() {
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content" aria-describedby={undefined}>
           <Dialog.Title asChild>
-            <Micro style={{ marginBottom: 16 }}>{createDialog?.parentId ? 'A new sub-thread' : 'A new thread'}</Micro>
+            <Micro style={{ marginBottom: 16 }}>{createDialog?.parentId ? 'A new sub-issue' : 'A new issue'}</Micro>
           </Dialog.Title>
 
           <input

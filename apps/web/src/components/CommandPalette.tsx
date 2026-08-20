@@ -120,7 +120,7 @@ export function CommandPalette() {
             Inbox
             <span className="hint">{attention.length || ''}</span>
           </Command.Item>
-          <Command.Item className="menu-item" value="the ledger all issues threads" onSelect={() => run(() => navigate('/issues'))}>
+          <Command.Item className="menu-item" value="all issues" onSelect={() => run(() => navigate('/issues'))}>
             All Issues
             <span className="hint">{items.length || ''}</span>
           </Command.Item>
@@ -137,8 +137,8 @@ export function CommandPalette() {
           <Command.Item className="menu-item" value="projects" onSelect={() => run(() => navigate('/projects'))}>
             Projects
           </Command.Item>
-          <Command.Item className="menu-item" value="my threads mine assigned to me" onSelect={() => run(() => navigate('/my-issues'))}>
-            My threads
+          <Command.Item className="menu-item" value="my issues mine assigned to me" onSelect={() => run(() => navigate('/my-issues'))}>
+            My Issues
           </Command.Item>
           <Command.Item className="menu-item" value="triage" onSelect={() => run(() => navigate('/triage'))}>
             Triage
@@ -179,8 +179,8 @@ export function CommandPalette() {
         </Command.Group>
 
         <Command.Group heading={heading('Do')}>
-          <Command.Item className="menu-item" value="new thread create issue" onSelect={() => run(() => openCreateDialog({}))}>
-            New thread
+          <Command.Item className="menu-item" value="new issue create" onSelect={() => run(() => openCreateDialog({}))}>
+            New issue
             <span className="hint">c</span>
           </Command.Item>
           {boot.teams.map((t) => (
@@ -219,7 +219,7 @@ export function CommandPalette() {
           </Command.Item>
         </Command.Group>
 
-        <Command.Group heading={heading('Open a thread')}>
+        <Command.Group heading={heading('Open an issue')}>
           {items.map((it) => (
             <Command.Item
               key={it.id}

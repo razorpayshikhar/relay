@@ -11,7 +11,7 @@ import { ActivityFeed } from './ActivityFeed'
 import { Band, Micro, Rule, ScreenSkeleton } from './primitives'
 
 /**
- * The thread. Shared by the full-page route (routes/IssueDetail.tsx) and the
+ * The issue detail. Shared by the full-page route (routes/IssueDetail.tsx) and the
  * peek modal — same identifier, same fetch; only the chrome differs.
  *
  * Anatomy per the mockup: identifier + a gold kind line, a 42px serif title,
@@ -90,7 +90,7 @@ export function IssueDetailContent({ identifier, headerExtra }: { identifier: st
       <div className="screen">
         <Micro style={{ marginBottom: 12 }}>Not in the ledger</Micro>
         <h1 className="display" style={{ fontSize: 40 }}>
-          No thread called {identifier}.
+          No issue called {identifier}.
         </h1>
       </div>
     )
@@ -102,7 +102,7 @@ export function IssueDetailContent({ identifier, headerExtra }: { identifier: st
   const delegate = item.delegate_agent_id ? boot.agents.find((a) => a.id === item.delegate_agent_id) : undefined
   const pending = reviewUnits.filter((ru) => ru.status !== 'approved' && ru.status !== 'changes_requested')
 
-  // The gold kind line under the identifier: what this thread wants, if
+  // The gold kind line under the identifier: what this issue wants, if
   // anything. Blocked and needs-a-human are the two states worth the colour.
   const kindLine = item.blocked
     ? 'Blocked'

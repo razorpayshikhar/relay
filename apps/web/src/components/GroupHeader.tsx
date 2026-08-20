@@ -35,7 +35,7 @@ export function GroupHeader({
       {onCreate && (
         <button
           className="btn-quiet"
-          title="New thread in this state"
+          title="New issue in this state"
           onClick={(e) => {
             e.stopPropagation()
             onCreate()
