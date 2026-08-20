@@ -714,3 +714,66 @@ pnpm --filter @relay/server ingest:github --once     # one poll tick, prints wha
 RELAY_AGENT_KEY=rk_agent_dev_claude_code ./packages/mcp/bin/relay-mcp   # stdio MCP server by hand
 claude mcp list                                      # health-check the registered relay server
 ```
+
+---
+
+## Atelier reskin (2026-08-20)
+
+The user supplied a design mockup (`Relay Luxury.html`) and required it as the
+look and feel of both the web and desktop app. It arrived as a saved
+single-file page — the real document was a JSON-escaped HTML string on line 389
+of a 520KB archive, with the framework bundle gzipped into line 377. Decoded
+and committed:
+
+- `docs/design/relay-atelier-reference.html` — the readable mockup, **source of truth**
+- `docs/design/relay-atelier-original.html` — the untouched archive
+- `docs/design/ATELIER.md` — extracted tokens, type scale, layout grammar, vocabulary
+
+This **replaced** the Linear-clone skin wholesale rather than layering over it.
+The old palette (`#08090a` / `#5e6ad2` / 4–12px radii) is gone.
+
+**What changed:** warm paper-and-ink dual theme (dark default, working light
+toggle persisted via `lib/theme.ts`); Instrument Serif display numerals against
+`10.5px`/`0.14em` tracked uppercase micro-labels in Inter Tight; hairline rules
+instead of cards and shadows; `border-radius: 2px` as the *only* radius. Gold
+`--flag` = wants a human, sage `--good` = cleared, indigo `--accent` =
+interactive/delegate-authored.
+
+The design also renames the surface, and that copy is treated as part of it:
+**Wants you · The ledger · The board · Delegates · Reports**, "Delegates" never
+"agents" in user-facing text, "Provenance" for the activity feed, "Delegate
+confidence" for trust-in-context, counted declarative headlines ("Four
+delegates."). The mockup's honest-about-limits notes were kept in-product.
+
+**Deliberate deviations:**
+
+- **`--ink-faint` in light mode darkened** from the reference `#9A9791` to
+  `#84817B`. The reference value is ~2.8:1 on `--paper`, and that tier carries
+  every micro-label at 10.5px — unreadable as specified. Dark mode uses the
+  reference value unchanged.
+- **Fonts via `@fontsource`** (npm, bundled by Vite) rather than hand-downloaded
+  woff2 into `public/`. Same outcome — self-hosted, no runtime network, works
+  offline in the desktop shell — with less vendored binary in the repo.
+- **Identifiers use tabular-nums Inter Tight, not monospace.** The design has no
+  monospace UI; `--font-mono` survives only for literal code blocks.
+- **`--radius` is a token** so a stray rounded corner reads as a mistake rather
+  than a plausible choice.
+- **Projects, the `/demo` control panel, and the peek modal are not in the
+  mockup** (it covers 7 screens). The same grammar was extended to them rather
+  than leaving a third of the app on the old skin.
+
+**Desktop chrome:** window canvas moved to `--paper` (`#121214`), matching what
+`AppShell` paints so the transparent title bar reads as one surface. The
+pre-paint init script now reads the persisted `relay:theme` key instead of
+hardcoding dark, so a window reopened in light mode no longer flashes dark
+before React mounts. Native menu bar, window-state persistence, and the event
+bridge were left alone.
+
+**Verified** by rendering the running app in a browser — the ledger, Delegates,
+and both themes were checked visually, not just compiled. `pnpm verify` green:
+**153 tests, 0 type errors**, across all packages.
+
+**Known gaps at time of writing:** the attention queue reads 0 ("nothing wants
+you") because `attention_items.score` is never populated — tracked separately;
+until then the "Wants you" screen is empty on a fresh seed. Delegates show
+"Never seen"/0 sessions until a demo flow or a real agent session runs.
