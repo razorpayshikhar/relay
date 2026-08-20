@@ -2,10 +2,23 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, resolve, basename } from 'node:path'
+import {
+  canonicalRef,
+  fetchGithubFile,
+  GithubSourceError,
+  joinSpecFiles,
+  parseGithubRef,
+  resolveGithubSource,
+} from './github-source'
 
 /**
- * Getting a tech spec into Relay. Three ways in, one shape out.
+ * Getting a tech spec into Relay. Four ways in, one shape out.
  *
+ *   github  a GitHub compare / pull-request / blob URL, or `o/r@ref:path` —
+ *           fetched live through the already-authenticated REST adapter, so it
+ *           works on a **private** repo. This is the headline path: paste the
+ *           link from the address bar and Relay reads the document itself.
+ *           Read-only by construction — see `./github-source.ts`.
  *   paste   the text, straight from the import screen
  *   file    a path on this machine (the repo's own `.hash/specs/*.md`, a
  *           checked-out design doc)
@@ -15,7 +28,13 @@ import { isAbsolute, resolve, basename } from 'node:path'
  *           returns JavaScript, not the document.
  */
 
-export type SpecSourceKind = 'paste' | 'file' | 'aidocs'
+export type SpecSourceKind = 'paste' | 'file' | 'aidocs' | 'github'
+
+export const specSourceKinds: readonly SpecSourceKind[] = ['github', 'paste', 'file', 'aidocs']
+
+export function isSpecSourceKind(raw: unknown): raw is SpecSourceKind {
+  return typeof raw === 'string' && (specSourceKinds as readonly string[]).includes(raw)
+}
 
 export interface IngestedSpec {
   kind: SpecSourceKind
@@ -23,12 +42,14 @@ export interface IngestedSpec {
   ref: string
   text: string
   hash: string
+  /** Where the document can be read in a browser. Only GitHub sources have one. */
+  sourceUrl?: string
 }
 
 export class SpecIngestError extends Error {
   constructor(
     message: string,
-    readonly code: 'empty' | 'unreadable' | 'aidocs_failed' | 'bad_ref' | 'too_large',
+    readonly code: 'empty' | 'unreadable' | 'aidocs_failed' | 'bad_ref' | 'too_large' | 'github_failed',
   ) {
     super(message)
     this.name = 'SpecIngestError'
@@ -112,8 +133,12 @@ export interface IngestInput {
   kind: SpecSourceKind
   /** Required for `paste`. */
   text?: string
-  /** Required for `file` (a path) and `aidocs` (a url or doc id). */
+  /** Required for `file` (a path), `aidocs` (a url or doc id) and `github`
+   * (a compare/pull/blob URL or `o/r@ref:path`). */
   ref?: string
+  /** `github` only: the changed files a human picked as the spec. Empty means
+   * "whatever Relay would have picked on its own". */
+  paths?: string[]
   /** Overrides the derived title. */
   title?: string
 }
@@ -124,6 +149,14 @@ export interface IngestDeps {
   /** Roots a relative `file` path resolves against. Defaults to the repo. */
   cwd?: string
   aidocsBin?: string
+  /** Seam for the GitHub path so tests never touch the network. */
+  github?: GithubIngestDeps
+}
+
+/** Injected so `ingestSpec` stays testable without a token or a socket. */
+export interface GithubIngestDeps {
+  resolve?: typeof resolveGithubSource
+  fetchFile?: typeof fetchGithubFile
 }
 
 export async function ingestSpec(input: IngestInput, deps: IngestDeps = {}): Promise<IngestedSpec> {
@@ -132,8 +165,14 @@ export async function ingestSpec(input: IngestInput, deps: IngestDeps = {}): Pro
 
   let text: string
   let ref = (input.ref ?? '').trim()
+  let sourceUrl: string | undefined
 
-  if (input.kind === 'paste') {
+  if (input.kind === 'github') {
+    const resolved = await ingestFromGithub(ref, input.paths ?? [], deps.github ?? {})
+    text = normalizeText(resolved.text)
+    ref = resolved.ref
+    sourceUrl = resolved.sourceUrl
+  } else if (input.kind === 'paste') {
     text = normalizeText(input.text ?? '')
     ref = ''
   } else if (input.kind === 'file') {
@@ -183,5 +222,71 @@ export async function ingestSpec(input: IngestInput, deps: IngestDeps = {}): Pro
     ref,
     text,
     hash: hashSpec(text),
+    ...(sourceUrl ? { sourceUrl } : null),
+  }
+}
+
+/**
+ * The GitHub path, end to end: parse the reference, list what it changed, take
+ * the picked files (or the single auto-pick), fetch each one, concatenate.
+ *
+ * A human's `paths` selection is intersected with what the resolver actually
+ * found — the browser cannot name an arbitrary path in a private repo and have
+ * Relay fetch it, only one of the files the URL it pasted really points at.
+ */
+async function ingestFromGithub(
+  ref: string,
+  picked: string[],
+  deps: GithubIngestDeps,
+): Promise<{ text: string; ref: string; sourceUrl: string }> {
+  if (!ref) throw new SpecIngestError('no GitHub URL given', 'bad_ref')
+  const target = parseGithubRef(ref)
+  if (!target) {
+    throw new SpecIngestError(
+      `"${ref}" is not a GitHub reference Relay recognises. Paste a compare URL, a pull-request URL, ` +
+        `a file URL (…/blob/<ref>/<path>), or the terse form owner/repo@ref:path.`,
+      'bad_ref',
+    )
+  }
+
+  const resolve = deps.resolve ?? resolveGithubSource
+  const fetchFile = deps.fetchFile ?? fetchGithubFile
+
+  let resolved
+  try {
+    resolved = await resolve(target)
+  } catch (err) {
+    if (err instanceof GithubSourceError) throw new SpecIngestError(err.message, 'github_failed')
+    throw err
+  }
+
+  const available = new Map(resolved.candidates.map((c) => [c.path, c]))
+  const wanted = picked.length > 0 ? picked.filter((p) => available.has(p)) : []
+  const chosen =
+    wanted.length > 0 ? wanted : resolved.candidates.filter((c) => c.likelySpec).map((c) => c.path)
+
+  if (chosen.length === 0) {
+    throw new SpecIngestError(
+      picked.length > 0
+        ? `none of the files you picked are among the ${resolved.candidates.length} the reference changed.`
+        : `${resolved.describe} — Relay could not tell which of these files is the specification. Pick one on the import screen.`,
+      'github_failed',
+    )
+  }
+
+  const files = []
+  for (const path of chosen) {
+    try {
+      files.push(await fetchFile({ repo: target.repo, path, ref: available.get(path)!.ref }))
+    } catch (err) {
+      if (err instanceof GithubSourceError) throw new SpecIngestError(err.message, 'github_failed')
+      throw err
+    }
+  }
+
+  return {
+    text: joinSpecFiles(files),
+    ref: canonicalRef(files),
+    sourceUrl: files.length === 1 ? files[0]!.htmlUrl : target.url,
   }
 }

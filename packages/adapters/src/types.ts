@@ -36,13 +36,47 @@ export interface PRData {
   state: 'open' | 'merged' | 'closed'
 }
 
+/**
+ * A pull request's *current* state at its source of truth, which is the whole
+ * point of this shape: `prs` in Postgres only knows what the last ingested
+ * event said, and a review Relay submitted may never have reached GitHub at all.
+ *
+ * `source` is the field that makes a simulated review impossible to mistake for
+ * a real one — `'github'` means these numbers came off the live API, `'sim'`
+ * means they came out of `sim_state` and nothing here exists on GitHub.
+ */
+export interface PRStatus {
+  repo: string
+  number: number
+  title: string
+  url: string
+  state: 'open' | 'merged' | 'closed'
+  draft: boolean
+  /** GitHub's own answer. `null` = still computing (GitHub returns null while it
+   * tests the merge), which is different from "no" and is never rendered as one. */
+  mergeable: boolean | null
+  /** `clean` | `blocked` | `dirty` | `behind` | `unknown` — GitHub's phrasing. */
+  mergeableState: string | null
+  /** Derived from the latest review per reviewer, since the REST API has no
+   * `reviewDecision` field (that is GraphQL-only). */
+  reviewDecision: 'approved' | 'changes_requested' | 'commented' | 'review_required'
+  /** How many reviews exist *where this status came from*. In sim mode this is
+   * the count in `sim_state`, i.e. the count that is NOT on the pull request. */
+  reviewCount: number
+  source: 'github' | 'sim'
+}
+
 export interface GitHubPort {
   getPR(repo: string, n: number): Promise<PRData>
+  /** The live state of the PR at its source of truth — see `PRStatus`. Read-only;
+   * this is what lets Relay say "ready to merge" (or "your review never left the
+   * simulator") from evidence rather than from its own derived tables. */
+  getPRStatus(repo: string, n: number): Promise<PRStatus>
   upsertComment(repo: string, n: number, marker: string, body: string): Promise<void>
   submitReview(repo: string, n: number, verdict: 'approve' | 'request_changes', body: string): Promise<void>
-  /** Merges the PR. Relay never calls this from a pipeline (a human merges);
-   * it exists so the port covers the full outbound surface and so the demo
-   * runbook can drive a merge through the same adapter in both modes. */
+  /** Merges the PR. Only ever reached through `canMerge()` in
+   * apps/server/src/agent-run/guards.ts plus an explicit UI confirm, and only in
+   * real mode against the configured sandbox repo. */
   mergePR(repo: string, n: number, method?: 'merge' | 'squash' | 'rebase'): Promise<void>
 }
 

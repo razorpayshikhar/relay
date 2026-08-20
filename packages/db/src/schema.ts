@@ -317,6 +317,15 @@ export const agentRuns = pgTable(
     autonomy: text('autonomy').notNull(),
     /** 'sim' | 'real' — which GitHub adapter was behind the run. */
     mode: text('mode').notNull(),
+    /**
+     * 'sim' | 'fixture' | 'real' — which LLM adapter planned the work, recorded
+     * at spawn time. Together with `mode` this is what lets the UI say plainly
+     * whether a run was `simulated`, `simulated, real reasoning` (a real model
+     * planned it, nothing written to GitHub) or `real`. Without it a run from a
+     * fixture and a run a real model reasoned through are indistinguishable,
+     * which is exactly how a demo loses its credibility.
+     */
+    llmMode: text('llm_mode').notNull().default('sim'),
     repo: text('repo').notNull(),
     branch: text('branch').notNull(),
     baseBranch: text('base_branch').notNull().default('main'),

@@ -5,7 +5,9 @@ import type { AgentIdentity } from '@relay/mcp'
 import type { PipelineCtx } from '../bus'
 import { createAgentWorkAdapters } from '../adapters-factory'
 import { AgentRunGuardError, resolveAutonomy } from '../agent-run/guards'
-import { ingestSpec, SpecIngestError, type SpecSourceKind } from './ingest'
+import { ingestSpec, isSpecSourceKind, SpecIngestError, type SpecSourceKind } from './ingest'
+import { GithubSourceError, parseGithubRef, resolveGithubSource } from './github-source'
+import { createTeam, suggestTeamKey, TeamCreateError } from './teams'
 import { buildProposal, proposePlan, type ProposedPlan } from './plan'
 import { acceptPlan } from './accept'
 import {
@@ -21,6 +23,8 @@ import { resolveGate } from './scheduler'
 /**
  * The spec → plan → run surface.
  *
+ *   POST /api/spec/import          resolve a GitHub URL → the files it changed
+ *   POST /api/teams                create a team (+ its workflow states)
  *   POST /api/specs/propose        ingest a spec and get a *proposed* tree back
  *   GET  /api/spec-plans           recent proposals
  *   GET  /api/spec-plans/:id       one proposal, with its source document
@@ -37,6 +41,91 @@ import { resolveGate } from './scheduler'
 export function registerSpecPlanRoutes(app: FastifyInstance, ctx: PipelineCtx) {
   const agentWork = createAgentWorkAdapters(ctx.db, ctx.config)
 
+  /* -------------------------------------------------------------- import -- */
+
+  /**
+   * Phase one of a GitHub import: what does this URL actually point at?
+   *
+   * Kept separate from `/propose` because a compare or a pull request usually
+   * changes several files and only a human can say which of them is the spec —
+   * and because pasting a link should answer in one round trip, before any file
+   * content or any LLM call. Read-only: `github-source.ts` can only issue GETs.
+   */
+  app.post('/api/spec/import', async (req, reply) => {
+    const body = (req.body ?? {}) as { ref?: string }
+    const ref = (body.ref ?? '').trim()
+    if (!ref) return reply.code(400).send({ error: 'paste a GitHub URL', code: 'bad_ref' })
+
+    const target = parseGithubRef(ref)
+    if (!target) {
+      return reply.code(400).send({
+        error:
+          `"${ref}" is not a GitHub reference Relay recognises. Paste a compare URL, a pull-request URL, ` +
+          `a file URL (…/blob/<ref>/<path>), or the terse form owner/repo@ref:path.`,
+        code: 'bad_ref',
+      })
+    }
+
+    try {
+      const resolved = await resolveGithubSource(target)
+      return reply.send({
+        ...resolved,
+        // The import screen shows this verbatim: the feature's whole claim is
+        // that Relay fetched the document itself, so say from where.
+        autoPick: resolved.candidates.filter((c) => c.likelySpec).map((c) => c.path),
+      })
+    } catch (err) {
+      if (err instanceof GithubSourceError) return reply.code(400).send({ error: err.message, code: err.code })
+      ctx.config.logger?.error?.({ err }, 'spec import failed')
+      return reply.code(502).send({ error: err instanceof Error ? err.message : String(err), code: 'api_failed' })
+    }
+  })
+
+  /* --------------------------------------------------------------- teams -- */
+
+  /**
+   * A team, created without leaving the import flow. `spec.plan.accepted`
+   * resolves every node's team by key, so a decomposition that belongs to a team
+   * nobody has made yet would otherwise have to be filed against the wrong one.
+   */
+  app.post('/api/teams', async (req, reply) => {
+    const body = (req.body ?? {}) as {
+      name?: string
+      key?: string
+      color?: string
+      slackChannel?: string
+      lead?: string
+    }
+    if (!body.name?.trim()) return reply.code(400).send({ error: 'a team needs a name', code: 'bad_name' })
+    try {
+      const team = await createTeam(
+        ctx.db,
+        {
+          name: body.name,
+          key: body.key,
+          color: body.color,
+          slackChannel: body.slackChannel,
+          lead: body.lead ?? currentUser(req),
+        },
+        { actorId: currentUser(req) },
+      )
+      return reply.send({ team })
+    } catch (err) {
+      if (err instanceof TeamCreateError) return reply.code(400).send({ error: err.message, code: err.code })
+      throw err
+    }
+  })
+
+  /** What key a name would get, so the form can show it while you type. */
+  app.get('/api/teams/suggest-key', async (req) => {
+    const name = String((req.query as { name?: string }).name ?? '')
+    const key = suggestTeamKey(name)
+    const taken = key
+      ? (await ctx.db.execute(sql`select key from teams where key = ${key}`)).rows.length > 0
+      : false
+    return { key, taken }
+  })
+
   /* ------------------------------------------------------------- propose -- */
 
   app.post('/api/specs/propose', async (req, reply) => {
@@ -44,10 +133,11 @@ export function registerSpecPlanRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       kind?: SpecSourceKind
       text?: string
       ref?: string
+      paths?: string[]
       title?: string
       teamKey?: string
     }
-    const kind: SpecSourceKind = body.kind === 'file' || body.kind === 'aidocs' ? body.kind : 'paste'
+    const kind: SpecSourceKind = isSpecSourceKind(body.kind) ? body.kind : 'paste'
 
     const teams = (await ctx.db.execute(sql`select id, key, name from teams order by key`)).rows as {
       id: string
@@ -59,15 +149,23 @@ export function registerSpecPlanRoutes(app: FastifyInstance, ctx: PipelineCtx) {
 
     let ingested
     try {
-      ingested = await ingestSpec({ kind, text: body.text, ref: body.ref, title: body.title }, {
-        cwd: ctx.config.claudeCode.relayHome,
-      })
+      ingested = await ingestSpec(
+        {
+          kind,
+          text: body.text,
+          ref: body.ref,
+          paths: Array.isArray(body.paths) ? body.paths.map(String) : undefined,
+          title: body.title,
+        },
+        { cwd: ctx.config.claudeCode.relayHome },
+      )
     } catch (err) {
       if (err instanceof SpecIngestError) return reply.code(400).send({ error: err.message, code: err.code })
       throw err
     }
 
     try {
+      const startedAt = Date.now()
       const result = await proposePlan(ctx.db, ctx.adapters, ingested, {
         actorId: currentUser(req),
         teamId: team.id,
@@ -75,8 +173,14 @@ export function registerSpecPlanRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       })
       return reply.send({
         ...result,
+        spec: { ...result.spec, sourceUrl: ingested.sourceUrl ?? null },
         team: { id: team.id, key: team.key, name: team.name },
         teams: teams.map((t) => ({ id: t.id, key: t.key, name: t.name })),
+        // The review screen says which of these it was, out loud: a fixture
+        // replay and a live model call produce the same shape and would
+        // otherwise be indistinguishable on screen.
+        llmMode: ctx.config.modes.llm,
+        ms: Date.now() - startedAt,
       })
     } catch (err) {
       // A missing fixture / schema mismatch / CLI failure is a 502 with the

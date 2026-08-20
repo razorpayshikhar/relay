@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import type { ActorType } from '@relay/shared'
-import type { PRData, PRFile } from '../types'
+import type { PRData, PRFile, PRStatus } from '../types'
+import { deriveReviewDecision, verdictFromApiState } from './status'
 
 /**
  * Minimal authenticated GitHub REST client. No octokit — plain `fetch` plus the
@@ -99,6 +100,9 @@ interface ApiPull {
   state: 'open' | 'closed'
   merged_at: string | null
   merged?: boolean
+  draft?: boolean
+  mergeable?: boolean | null
+  mergeable_state?: string | null
   additions?: number
   deletions?: number
   html_url: string
@@ -106,6 +110,13 @@ interface ApiPull {
   head: { ref: string; sha: string }
   base: { ref: string }
   user: { login: string; type: string } | null
+}
+
+interface ApiReview {
+  id: number
+  state: string | null
+  user: { login: string } | null
+  submitted_at?: string | null
 }
 
 interface ApiFile {
@@ -158,6 +169,38 @@ export async function listPulls(rest: GhRest, repo: string): Promise<PullSummary
     headSha: p.head.sha,
     state: p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : 'open',
   }))
+}
+
+/**
+ * Readiness, read live off GitHub: the pull itself for `mergeable`/state, plus
+ * its reviews for the decision and — the honest number — how many reviews are
+ * actually on it. Two calls, because the REST API exposes neither
+ * `reviewDecision` nor a review count on the pull resource.
+ *
+ * `mergeable` is `null` while GitHub computes the test merge in the background;
+ * that is passed through as `null` rather than coerced to `false`, because
+ * "still working it out" and "cannot merge" are different answers.
+ */
+export async function fetchPullStatus(rest: GhRest, repo: string, number: number): Promise<PRStatus> {
+  const pull = await rest.request<ApiPull>('GET', `/repos/${repo}/pulls/${number}`)
+  const reviews = await rest.paginate<ApiReview>(`/repos/${repo}/pulls/${number}/reviews`, { maxPages: 3 })
+  const verdicts = reviews.map((r) => ({
+    reviewer: r.user?.login ?? 'unknown',
+    verdict: verdictFromApiState(r.state),
+  }))
+  return {
+    repo,
+    number,
+    title: pull.title,
+    url: pull.html_url,
+    state: pull.merged_at || pull.merged ? 'merged' : pull.state === 'closed' ? 'closed' : 'open',
+    draft: Boolean(pull.draft),
+    mergeable: pull.mergeable ?? null,
+    mergeableState: pull.mergeable_state ?? null,
+    reviewDecision: deriveReviewDecision(verdicts),
+    reviewCount: reviews.length,
+    source: 'github',
+  }
 }
 
 export async function fetchPull(rest: GhRest, repo: string, number: number): Promise<PRData> {

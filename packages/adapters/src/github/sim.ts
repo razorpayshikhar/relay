@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import type { Db } from '@relay/db'
-import type { GitHubPort, PRData } from '../types'
+import type { GitHubPort, PRData, PRStatus } from '../types'
+import { deriveReviewDecision, verdictFromSimReview } from './status'
 
 /** In-memory-via-sim_state GitHub: PR store seeded by fixtures/replay, comment/review
  * side-effects are visible in `/demo`'s GitHub tab via WS (sim_state row updates). */
@@ -12,6 +13,42 @@ export function createSimGitHub(db: Db): GitHubPort {
       )
       if (!row.rows[0]) throw new Error(`sim github: PR ${repo}#${n} not found — replay github.pr.opened first`)
       return row.rows[0].state as PRData
+    },
+
+    /**
+     * The simulator's own account of the PR, labelled `source: 'sim'` so a
+     * caller cannot mistake it for GitHub. `reviewCount` here is the number of
+     * verdicts sitting in `sim_state` — which is precisely the number of reviews
+     * that are *not* on the real pull request.
+     *
+     * `mergeable` is deliberately `null`, not `true`: the simulator has no merge
+     * machinery to consult, and claiming a clean merge it never tested is the
+     * kind of confident fiction this whole change exists to remove.
+     */
+    async getPRStatus(repo, n): Promise<PRStatus> {
+      const key = `${repo}#${n}`
+      const row = await db.execute(sql`select state from sim_state where kind = 'github_pr' and key = ${key}`)
+      if (!row.rows[0]) throw new Error(`sim github: PR ${key} not found — replay github.pr.opened first`)
+      const s = row.rows[0].state as Record<string, unknown>
+      const reviews = Array.isArray(s.reviews) ? (s.reviews as { verdict?: string }[]) : []
+      const state = s.state === 'merged' ? 'merged' : s.state === 'closed' ? 'closed' : 'open'
+      return {
+        repo,
+        number: n,
+        title: typeof s.title === 'string' ? s.title : `${key}`,
+        url: typeof s.url === 'string' && s.url ? s.url : `https://github.com/${repo}/pull/${n}`,
+        state,
+        draft: false,
+        mergeable: null,
+        mergeableState: null,
+        reviewDecision: deriveReviewDecision(
+          // One simulated reviewer, so every recorded verdict shares an identity
+          // and the latest one wins — the same rule the real port applies.
+          reviews.map((r) => ({ reviewer: 'sim', verdict: verdictFromSimReview(r.verdict) })),
+        ),
+        reviewCount: reviews.length,
+        source: 'sim',
+      }
     },
 
     async upsertComment(repo, n, marker, body) {

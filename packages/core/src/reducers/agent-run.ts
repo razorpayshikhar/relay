@@ -27,6 +27,10 @@ interface SpawnedPayload {
   agentId: string
   autonomy: 'simulated' | 'local' | 'pr'
   mode: 'sim' | 'real'
+  /** Which LLM adapter planned the work. Absent on runs recorded before the
+   * column existed, which default to 'sim' — the truth for those runs, since
+   * the sim coding agent was a hardcoded script at the time. */
+  llmMode?: string
   repo: string
   branch: string
   baseBranch: string
@@ -45,8 +49,8 @@ registerReducer('agent.run.spawned', async (tx, event): Promise<Touched[]> => {
   // another run on the same item is still live — the concurrency guard, enforced
   // by Postgres inside this transaction rather than by a racy pre-check.
   await tx.execute(sql`
-    insert into agent_runs (id, work_item_id, agent_id, status, stage, autonomy, mode, repo, branch, base_branch, cwd, started_at, updated_at)
-    values (${p.id}, ${p.workItemId}, ${p.agentId}, 'running', 'spawned', ${p.autonomy}, ${p.mode},
+    insert into agent_runs (id, work_item_id, agent_id, status, stage, autonomy, mode, llm_mode, repo, branch, base_branch, cwd, started_at, updated_at)
+    values (${p.id}, ${p.workItemId}, ${p.agentId}, 'running', 'spawned', ${p.autonomy}, ${p.mode}, ${p.llmMode ?? 'sim'},
             ${p.repo}, ${p.branch}, ${p.baseBranch}, ${p.cwd}, ${event.createdAt}, ${event.createdAt})
     on conflict (id) do nothing
   `)

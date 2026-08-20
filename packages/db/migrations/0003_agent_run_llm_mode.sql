@@ -1,0 +1,1 @@
+ALTER TABLE "agent_runs" ADD COLUMN "llm_mode" text DEFAULT 'sim' NOT NULL;

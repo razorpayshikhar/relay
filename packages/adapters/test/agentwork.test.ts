@@ -1,18 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import type { TaskPlanOutput } from '@relay/shared'
 import {
   codingCliArgs,
+  countPatchLines,
+  createFixtureLLM,
   createRealCodingAgent,
   createRealGit,
   createRealPullRequests,
   createSimCodingAgent,
   createSimGit,
   DEFAULT_ALLOWED_TOOLS,
+  describeScope,
   isExcludedFromCommit,
+  listRepoFiles,
   narrateStreamEvent,
   parseNumstat,
   selectCommittablePaths,
   type CodingAgentNarration,
+  type LLMPort,
 } from '../src/index'
 import { GitHubApiError, type GhRest } from '../src/github/rest'
 
@@ -272,39 +278,219 @@ describe('real pull requests', () => {
   })
 })
 
-describe('sim agent work', () => {
-  it('produces a deterministic diff that spans the policy’s verdict tiers', async () => {
-    const agent = createSimCodingAgent({ stepMs: 0 })
-    const notes: CodingAgentNarration[] = []
-    const result = await agent.run({
-      cwd: '/tmp/x',
+/* ------------------------------------------------------------------------- *
+ * The simulated session.
+ *
+ * The bug these tests pin, in the user's words: *"Run It for any ticket does
+ * that same work as every ticket. This is probably hardcoded with no
+ * intelligence layer?"* It was — a retry/jitter script with the identifier
+ * interpolated in. So what is asserted here is not "the sim agent produces a
+ * diff" but "the diff and the narration come from a plan about **this**
+ * ticket", plus the honest-degradation paths that keep it from becoming a new
+ * kind of lie.
+ * ------------------------------------------------------------------------- */
+
+/** The sandbox's real file list, as of this repo's checkout. */
+const SANDBOX_FILES = [
+  'README.md',
+  'package.json',
+  'src/auth/signature.ts',
+  'src/index.ts',
+  'src/payments/capture.ts',
+  'src/retry.ts',
+  'src/webhook.ts',
+  'test/capture.test.ts',
+  'test/retry.test.ts',
+  'tsconfig.json',
+]
+
+/** An `LLMPort` that only implements the one method the sim session uses. */
+function plannerReturning(plan: TaskPlanOutput | (() => Promise<never>)): LLMPort {
+  return {
+    planTaskWork: async () => (typeof plan === 'function' ? plan() : plan),
+  } as unknown as LLMPort
+}
+
+function simRun(llm: LLMPort, task: { identifier: string; title: string }, cwd = '/tmp/sandbox') {
+  const notes: CodingAgentNarration[] = []
+  const agent = createSimCodingAgent({
+    stepMs: 0,
+    llm,
+    listFiles: (dir) => (dir === '/tmp/sandbox' ? SANDBOX_FILES : []),
+  })
+  return agent
+    .run({
+      cwd,
+      repo: 'razorpayshikhar/relay-agent-sandbox',
       prompt: 'p',
       mcpConfigPath: '/x/.mcp.json',
       env: {},
       timeoutMs: 1000,
-      task: { identifier: 'PAY-3', title: 'Webhook retries give up' },
+      task,
       onNarrate: async (n) => void notes.push(n),
+    })
+    .then((result) => ({ result, notes }))
+}
+
+describe('sim agent work · the plan is the work', () => {
+  it('narrates the plan it was given, and commits exactly the plan’s diff', async () => {
+    // A plan that deliberately spans policy/risk.yaml's verdict tiers:
+    // docs → auto_cleared, tests → agent_review, **/auth/** → needs_human. A
+    // sim run therefore still yields a mixed verdict set and an Inbox card.
+    const plan: TaskPlanOutput = {
+      approach: 'Carry the session in a signed state parameter.',
+      steps: [
+        { note: 'Read the capsule: the 3DS callback lands without the checkout cookie.', pct: 30 },
+        { note: 'Signed the session id with the existing HMAC helper.', pct: 60 },
+        { note: 'Added a round-trip test. Suite is green.', pct: 85 },
+      ],
+      files: [
+        {
+          path: 'src/auth/signature.ts',
+          why: 'reuse the HMAC helper',
+          patch: '@@ -1,2 +1,4 @@\n+export type VerifyResult = { status: string }\n+// signed state\n-old\n',
+        },
+        { path: 'test/retry.test.ts', why: 'round trip', patch: '@@ -1,1 +1,3 @@\n+it("round trips", () => {})\n' },
+        { path: 'README.md', why: 'layout table', patch: '@@ -1,1 +1,2 @@\n+| session | signed |\n' },
+      ],
+      summary: 'Signed 3DS return-leg state.',
+      generic: false,
+      notes: ['The expiry window is a guess.'],
+    }
+    const { result, notes } = await simRun(plannerReturning(plan), {
+      identifier: 'CHK-1',
+      title: 'Checkout drop-off on 3DS redirect',
     })
 
     expect(result.ok).toBe(true)
-    const paths = result.edits!.map((f) => f.path)
-    // policy/risk.yaml: docs → auto_cleared, tests → agent_review,
-    // **/auth/** → needs_human. A sim run therefore still yields a mixed
-    // verdict set and an Inbox decision card.
-    expect(paths).toEqual(['src/retry.ts', 'src/webhook.ts', 'test/retry.test.ts', 'README.md', 'src/auth/signature.ts'])
-    expect(notes.every((n) => n.kind === 'progress')).toBe(true)
-    expect(notes[0]!.note).toContain('PAY-3')
-    expect(notes.at(-1)!.pct).toBe(88)
+    expect(result.summary).toBe('Signed 3DS return-leg state.')
+    // The diff is the plan's, verbatim — the panel and the PR cannot disagree.
+    expect(result.edits!.map((f) => f.path)).toEqual(['src/auth/signature.ts', 'test/retry.test.ts', 'README.md'])
+    // Counts are read off the patch, so they can never contradict it.
+    expect(result.edits![0]).toMatchObject({ additions: 2, deletions: 1 })
 
-    const again = await agent.run({
-      cwd: '/tmp/x',
-      prompt: 'p',
-      mcpConfigPath: '/x/.mcp.json',
-      env: {},
-      timeoutMs: 1000,
-      task: { identifier: 'PAY-3', title: 'Webhook retries give up' },
+    const said = notes.map((n) => n.note)
+    expect(said[0]).toContain('CHK-1')
+    expect(said.some((n) => n.includes('3DS callback lands without the checkout cookie'))).toBe(true)
+    // ...and none of the retired script's text survives anywhere.
+    expect(said.join('\n')).not.toMatch(/jitterRatio|nextDelay/)
+    // The planner's caveat reaches the ticket, not just a log line.
+    expect(said.some((n) => n.includes('The expiry window is a guess.'))).toBe(true)
+    expect(notes.at(-1)!.kind).toBe('progress')
+  })
+
+  it('three different tickets produce three different plans, from the shipped fixtures', async () => {
+    const llm = createFixtureLLM()
+    const runs = [
+      await simRun(llm, { identifier: 'CHK-1', title: 'Checkout drop-off on 3DS redirect' }),
+      await simRun(llm, { identifier: 'PLT-1', title: 'SDK v3 breaking change in auth client' }),
+      await simRun(llm, { identifier: 'PAY-3', title: 'Refund ledger mismatch on partial capture' }),
+    ]
+    for (const { result } of runs) expect(result.ok).toBe(true)
+
+    const [chk, plt, pay] = runs.map((r) => r.result.edits!.map((f) => f.path))
+    expect(chk).toContain('src/checkout/session.ts')
+    expect(plt).toContain('src/auth/signature.ts')
+    expect(pay).toContain('src/payments/ledger.ts')
+    // The whole bug: these used to be identical.
+    expect(new Set([chk!.join(), plt!.join(), pay!.join()]).size).toBe(3)
+
+    const narrations = runs.map((r) => r.notes.map((n) => n.note).join('\n'))
+    expect(narrations[0]).toMatch(/3DS|checkout cookie/i)
+    expect(narrations[1]).toMatch(/error contract|typed result/i)
+    expect(narrations[2]).toMatch(/ledger|reconcil/i)
+    expect(new Set(narrations).size).toBe(3)
+  })
+
+  it('says which proposed paths are new, so a plausible plan cannot invent a file tree', async () => {
+    const { notes } = await simRun(
+      plannerReturning({
+        approach: '',
+        steps: [{ note: 'did it', pct: 50 }],
+        files: [
+          { path: 'src/retry.ts', why: 'exists', patch: '@@ -1 +1 @@\n+x\n' },
+          { path: 'src/checkout/session.ts', why: 'new', patch: '@@ -0,0 +1 @@\n+y\n' },
+        ],
+        summary: 's',
+        generic: false,
+        notes: [],
+      }),
+      { identifier: 'CHK-1', title: 'Checkout drop-off on 3DS redirect' },
+    )
+    const scope = notes.map((n) => n.note).find((n) => n.startsWith('Files in scope:'))
+    expect(scope).toBe('Files in scope: src/retry.ts, src/checkout/session.ts (new file).')
+  })
+
+  it('says the checkout is missing instead of pretending to have read it', async () => {
+    const { notes } = await simRun(
+      plannerReturning({
+        approach: '',
+        steps: [{ note: 'planned blind', pct: 50 }],
+        files: [{ path: 'README.md', why: 'x', patch: '@@ -1 +1 @@\n+x\n' }],
+        summary: 's',
+        generic: false,
+        notes: [],
+      }),
+      { identifier: 'PAY-1', title: 'Webhook retries drop after 3 attempts' },
+      '/tmp/definitely-not-a-checkout',
+    )
+    const said = notes.map((n) => n.note).join('\n')
+    expect(said).toContain('There is no checkout at /tmp/definitely-not-a-checkout')
+    expect(said).toContain('I will not name paths I have not verified')
+  })
+
+  it('refuses to invent work for a ticket it has no plan for, and says what to set', async () => {
+    const { result, notes } = await simRun(createFixtureLLM(), {
+      identifier: 'ZZZ-9',
+      title: 'Something nobody has ever written a plan for',
     })
-    expect(again.edits).toEqual(result.edits)
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatch(/no grounded plan for ZZZ-9/)
+    expect(result.error).toMatch(/LLM_MODE=real/)
+    expect(result.edits).toBeUndefined()
+    const said = notes.map((n) => n.note).join('\n')
+    expect(said).toContain('I have no grounded plan for ZZZ-9')
+    // The failure mode being removed: naming a file it knows nothing about.
+    expect(said).not.toMatch(/src\/retry\.ts|jitterRatio/)
+  })
+
+  it('fails with the planner’s own reason rather than falling back to a script', async () => {
+    const { result } = await simRun(
+      plannerReturning(() => Promise.reject(new Error('claude CLI timed out after 60000ms on planTaskWork'))),
+      { identifier: 'PAY-1', title: 'Webhook retries drop after 3 attempts' },
+    )
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatch(/could not plan PAY-1: claude CLI timed out/)
+  })
+
+  it('is deterministic: the same ticket replays byte-identically', async () => {
+    const llm = createFixtureLLM()
+    const a = await simRun(llm, { identifier: 'PAY-3', title: 'Refund ledger mismatch on partial capture' })
+    const b = await simRun(llm, { identifier: 'PAY-3', title: 'Refund ledger mismatch on partial capture' })
+    expect(b.result.edits).toEqual(a.result.edits)
+    expect(b.notes).toEqual(a.notes)
+  })
+
+  it('counts additions and deletions off the patch, ignoring diff headers', () => {
+    expect(countPatchLines('--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n ctx\n+one\n+two\n-gone\n')).toEqual({
+      additions: 2,
+      deletions: 1,
+    })
+  })
+
+  it('describes an empty plan as having no scope at all', () => {
+    const empty = { approach: '', steps: [], files: [], summary: '', generic: true, notes: [] }
+    expect(describeScope(empty, SANDBOX_FILES)).toBeNull()
+  })
+
+  it('lists a real directory and skips the noise, or returns nothing for a missing one', () => {
+    const files = listRepoFiles(new URL('..', import.meta.url).pathname)
+    expect(files).toContain('src/agentwork/sim.ts')
+    expect(files.some((f) => f.includes('node_modules/'))).toBe(false)
+    // Sorted, so the same tree always produces the same prompt input.
+    expect(files).toEqual([...files].sort())
+    expect(listRepoFiles('/tmp/definitely-not-a-checkout')).toEqual([])
+    expect(listRepoFiles('')).toEqual([])
   })
 
   it('nothing leaves the machine: the sim git push is a no-op and the sha is derived', async () => {
@@ -318,10 +504,14 @@ describe('sim agent work', () => {
     await expect(git.push('/x', 'relay/x')).resolves.toBeUndefined()
   })
 
-  it('honours an abort before the session even starts', async () => {
+  it('honours an abort before the session even starts, without asking the planner', async () => {
     const controller = new AbortController()
     controller.abort()
-    const result = await createSimCodingAgent({ stepMs: 0 }).run({
+    const planTaskWork = vi.fn()
+    const result = await createSimCodingAgent({
+      stepMs: 0,
+      llm: { planTaskWork } as unknown as LLMPort,
+    }).run({
       cwd: '/tmp/x',
       prompt: 'p',
       mcpConfigPath: '/x/.mcp.json',
@@ -330,5 +520,7 @@ describe('sim agent work', () => {
       signal: controller.signal,
     })
     expect(result).toMatchObject({ ok: false, error: 'cancelled' })
+    // A cancelled run must not spend a real LLM call on its way out.
+    expect(planTaskWork).not.toHaveBeenCalled()
   })
 })

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  actionOutcome,
   actionsFor,
   countWord,
   describeDecision,
@@ -50,6 +51,26 @@ describe('kind labels and actions', () => {
   it('keeps the review-unit verdicts exactly as the pipeline expects them', () => {
     expect(actionsFor('review_unit')).toEqual({ primary: 'Approve', secondary: 'Request changes' })
     expect(actionsFor('nope')).toEqual({ primary: 'Clear it', secondary: 'Dismiss' })
+  })
+})
+
+describe('actionOutcome — what actually happened, said out loud', () => {
+  it('claims the GitHub review only for a review unit, which really submits one', () => {
+    expect(actionOutcome('review_unit', 'primary')).toBe('Approved — the review is submitted on the pull request.')
+    expect(actionOutcome('review_unit', 'secondary')).toBe('Sent back — changes requested on the pull request.')
+  })
+
+  it('says a confirmed draft reached the ledger, and a discarded one filed nothing', () => {
+    expect(actionOutcome('draft_confirm', 'primary')).toContain('in the ledger')
+    expect(actionOutcome('draft_confirm', 'secondary')).toContain('nothing was filed')
+  })
+
+  it('does not imply the issue moved for the kinds that only clear the queue entry', () => {
+    for (const kind of ['dependency_request', 'incident_triage', 'agent_blocker', 'handoff', 'anything_new']) {
+      expect(actionOutcome(kind, 'primary')).toBe('Cleared from your queue — the issue itself is unchanged.')
+      expect(actionOutcome(kind, 'secondary')).toBe('Dismissed from your queue — the issue itself is unchanged.')
+      expect(actionOutcome(kind, 'primary')).not.toContain('pull request')
+    }
   })
 })
 

@@ -25,6 +25,54 @@ import { registerReducer } from '../eventstore'
  * append — so `pnpm rebuild` reproduces the tree exactly.
  */
 
+/* ---------------------------------------------------------------- the team -- */
+
+/**
+ * A team created from the import screen.
+ *
+ * A decomposition frequently belongs to a team that does not exist yet (the
+ * DCS registry work belongs to "Common Platform", which nobody had created), and
+ * the alternative — filing forty tickets against whichever team happened to be
+ * first alphabetically — is worse than useless. So the review screen can create
+ * one, and it goes through an event like everything else: the seed script writes
+ * teams directly because it *is* the bootstrap, but a team created while the app
+ * is running has to replay.
+ *
+ * Both id sets are allocated emitter-side (`apps/server/src/spec-plan/teams.ts`)
+ * so this reducer has no randomness and no clock, and the state list is carried
+ * verbatim — a later change to the seed's default states must not retroactively
+ * change what an already-created team's board looked like.
+ */
+registerReducer('ui.team.created', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as {
+    id: string
+    key: string
+    name: string
+    color: string
+    slackChannel?: string | null
+    leadUserId?: string | null
+    states: { id: string; name: string; category: string; color: string; position: number }[]
+  }
+  await tx.execute(sql`
+    insert into teams (id, key, name, color, slack_channel, lead_user_id, next_issue_number)
+    values (${p.id}, ${p.key}, ${p.name}, ${p.color}, ${p.slackChannel ?? ''}, ${p.leadUserId ?? null}, 1)
+    on conflict (key) do nothing
+  `)
+  // If the key was already taken by a *different* team, the insert above was a
+  // no-op and this id owns no row — writing its workflow states would leave
+  // orphans that the state pickers would happily offer. Confirm first.
+  const own = await tx.execute(sql`select 1 from teams where id = ${p.id}`)
+  if (own.rows.length === 0) return []
+  for (const s of p.states) {
+    await tx.execute(sql`
+      insert into workflow_states (id, team_id, name, category, color, position)
+      values (${s.id}, ${p.id}, ${s.name}, ${s.category}, ${s.color}, ${s.position})
+      on conflict (id) do nothing
+    `)
+  }
+  return [{ kind: 'team', id: p.id }]
+})
+
 /* ------------------------------------------------------------ the document -- */
 
 registerReducer('spec.ingested', async (tx, event): Promise<Touched[]> => {

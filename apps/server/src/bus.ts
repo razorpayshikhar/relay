@@ -12,6 +12,16 @@ export interface PipelineCtx {
   db: Db
   adapters: Adapters
   config: RelayConfig
+  /**
+   * One immediate poll of the real-mode GitHub ingester, when one is running.
+   *
+   * Set in `index.ts` after the ingester starts. It exists so an action Relay
+   * itself performed on GitHub (a merge) closes its loop in a second instead of
+   * waiting out the poll interval — *through the ingester*, so there is still
+   * exactly one path from "the PR is merged" to "the ticket is Done". Undefined
+   * in sim mode and in tests, where the caller simply doesn't get the nudge.
+   */
+  ingesterTick?: () => Promise<{ emitted: unknown[] }>
 }
 
 export type PipelineHandler = (event: RelayEvent, ctx: PipelineCtx) => Promise<void>

@@ -37,6 +37,12 @@ function cfg(env: Record<string, string | undefined> = {}): RelayConfig {
 beforeEach(async () => {
   await resetDb(db)
   process.env.RELAY_AGENT_SIM_STEP_MS = '0'
+  // Belt and braces: some cases below configure `LLM_MODE=real` to assert how a
+  // run is *labelled*, and the sim session plans through the LLM port. Pointing
+  // the CLI at a path that does not exist means no test can shell out to the
+  // real `claude` even by accident — the spawn fails fast and the run records
+  // an honest failure instead.
+  process.env.RELAY_CLAUDE_BIN = '/nonexistent/claude-must-not-be-spawned-in-tests'
 })
 
 async function seed(): Promise<{ item: { id: string; identifier: string; title: string }; agentId: string; userId: string }> {
@@ -73,13 +79,19 @@ async function seed(): Promise<{ item: { id: string; identifier: string; title: 
 const agentIdentity = (id: string) => ({ id, name: 'claude-code', scopes: { teams: ['PAY'], repos: [SANDBOX], tools: ['*'] } })
 
 function simDeps(config: RelayConfig, over: Partial<{ coding: CodingAgentPort; git: GitPort; pullRequests: PullRequestPort }> = {}) {
+  const adapters = createAdapters(db, config)
   return {
     db,
     config,
-    adapters: createAdapters(db, config),
+    adapters,
     // stepMs: 0 — the sim session's demo pacing (900ms/step) is not what these
-    // tests are about.
-    coding: over.coding ?? createSimCodingAgent({ stepMs: 0 }),
+    // tests are about. The sim session plans through the LLM port, so it gets
+    // the same fixture adapter the rest of the process uses; `listFiles` is
+    // pinned so the plan's grounding does not depend on this machine having a
+    // sandbox checkout.
+    coding:
+      over.coding ??
+      createSimCodingAgent({ stepMs: 0, llm: adapters.llm, listFiles: () => ['src/retry.ts', 'src/webhook.ts', 'README.md'] }),
     git: over.git ?? createSimGit({ repo: SANDBOX }),
     pullRequests: over.pullRequests ?? createSimPullRequests(db),
   }
@@ -125,7 +137,13 @@ describe('the run, in sim mode, end to end', () => {
     expect(Number(row.pr_number)).toBeGreaterThanOrEqual(501)
     expect(row.pr_url).toContain(`/${SANDBOX}/pull/`)
     expect(row.commit_sha).toBeTruthy()
-    expect((row.files as PRFile[]).map((f) => f.path)).toContain('src/retry.ts')
+    expect(row.llm_mode).toBe('sim')
+    // The committed diff is the *planner's*, and the plan is about this ticket:
+    // a webhook-retry ticket touches the delivery loop and its test, rather
+    // than whatever a hardcoded script happened to name.
+    const paths = (row.files as PRFile[]).map((f) => f.path)
+    expect(paths).toContain('src/webhook.ts')
+    expect(paths).toContain('test/retry.test.ts')
     expect(row.ended_at).toBeTruthy()
 
     // The simulated PR is in sim_state, which is exactly where the existing sim
@@ -462,6 +480,101 @@ describe('POST /api/items/:id/agent-run', () => {
     const res = await app.inject({ method: 'POST', url: '/api/items/PAY-3/agent-run' })
     expect(res.statusCode).toBe(409)
     expect(res.json().error).toMatch(/reset/)
+  })
+
+  /* --------------------------------------------------------------------- *
+   * The per-run mode choice, at the HTTP boundary.
+   *
+   * The point is asymmetry: a real-capable server may be asked for a
+   * simulated run, but a sim server asked for a real one must be *refused*
+   * with instructions. A Run button that silently simulates is the credibility
+   * bug this whole change is about.
+   * --------------------------------------------------------------------- */
+
+  it('tells the UI real is unavailable, and exactly what to set', async () => {
+    await seed()
+    const config = cfg()
+    const app = buildApp(config, { db, adapters: createAdapters(db, config), config })
+    const res = await app.inject({ method: 'GET', url: '/api/items/PAY-3/agent-runs' })
+    expect(res.statusCode).toBe(200)
+    const info = res.json().autonomy
+    expect(info).toMatchObject({
+      realAvailable: false,
+      defaultMode: 'simulated',
+      reasoning: 'simulated',
+      reasoningLabel: 'simulated',
+    })
+    expect(info.realBlockedBy).toEqual([
+      { env: 'GITHUB_MODE', need: 'real', got: 'sim' },
+      { env: 'RELAY_AGENT_AUTONOMY', need: 'pr', got: '(unset)' },
+    ])
+  })
+
+  it('labels a sim-GitHub run with a real LLM as "simulated, real reasoning"', async () => {
+    await seed()
+    const config = cfg({ LLM_MODE: 'real' })
+    const app = buildApp(config, { db, adapters: createAdapters(db, config), config })
+    const info = (await app.inject({ method: 'GET', url: '/api/items/PAY-3/agent-runs' })).json().autonomy
+    expect(info).toMatchObject({
+      llmMode: 'real',
+      realAvailable: false,
+      reasoning: 'simulated_real_reasoning',
+      reasoningLabel: 'simulated, real reasoning',
+    })
+  })
+
+  it('refuses a requested real run on a sim server rather than simulating it silently', async () => {
+    await seed()
+    const config = cfg()
+    const app = buildApp(config, { db, adapters: createAdapters(db, config), config })
+    const res = await app.inject({ method: 'POST', url: '/api/items/PAY-3/agent-run', payload: { mode: 'real' } })
+
+    expect(res.statusCode).toBe(400)
+    expect(res.json().code).toBe('real_unavailable')
+    expect(res.json().error).toContain('GITHUB_MODE=real')
+    expect(res.json().error).toContain('RELAY_AGENT_AUTONOMY=pr')
+    expect(res.json().blockedBy).toHaveLength(2)
+    // Refused means refused: no run, no delegation, nothing in the log.
+    expect(((await db.execute(sql`select count(*)::int as n from agent_runs`)).rows[0] as any).n).toBe(0)
+    expect(await eventTypes()).toEqual([])
+  })
+
+  it('lets a real-configured server be opted down to a simulated run, and records it as sim', async () => {
+    await seed()
+    // A server that genuinely could open a pull request right now.
+    const config = cfg({ GITHUB_MODE: 'real', GITHUB_REPO: SANDBOX, RELAY_AGENT_AUTONOMY: 'pr', LLM_MODE: 'real' })
+    const app = buildApp(config, { db, adapters: createAdapters(db, config), config })
+
+    const info = (await app.inject({ method: 'GET', url: '/api/items/PAY-3/agent-runs' })).json().autonomy
+    expect(info).toMatchObject({ realAvailable: true, defaultMode: 'real', reasoning: 'real' })
+
+    const res = await app.inject({ method: 'POST', url: '/api/items/PAY-3/agent-run', payload: { mode: 'simulated' } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({
+      autonomy: 'simulated',
+      mode: 'sim',
+      // LLM_MODE=real survives the opt-down — that is the whole value of it.
+      reasoning: 'simulated_real_reasoning',
+      reasoningLabel: 'simulated, real reasoning',
+      optedDown: true,
+    })
+
+    const row = await run(res.json().runId)
+    expect(row.mode).toBe('sim')
+    expect(row.autonomy).toBe('simulated')
+    expect(row.llm_mode).toBe('real')
+    // And the spawned event carries it, so a replay says the same thing.
+    const spawned = await db.execute(sql`select payload from events where type = 'agent.run.spawned'`)
+    expect(spawned.rows[0]!.payload).toMatchObject({ mode: 'sim', llmMode: 'real', optedDown: true })
+  })
+
+  it('rejects a mode it does not recognise instead of guessing', async () => {
+    await seed()
+    const config = cfg()
+    const app = buildApp(config, { db, adapters: createAdapters(db, config), config })
+    const res = await app.inject({ method: 'POST', url: '/api/items/PAY-3/agent-run', payload: { mode: 'yolo' } })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().code).toBe('bad_mode')
   })
 
   it('cancel is a no-op on a finished run and always leaves the row terminal', async () => {

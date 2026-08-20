@@ -91,6 +91,78 @@ registerReducer('pipeline.review.completed', async (tx, event): Promise<Touched[
   return touched
 })
 
+/**
+ * Where a submitted review actually went, in the ticket's Provenance feed.
+ *
+ * `mode` is carried in the payload, not read from config, on purpose: it is the
+ * mode the submit *happened* in. A sim-mode review stays labelled as a
+ * simulator write forever, including after the operator restarts in real mode,
+ * and a replay reproduces the same line. Nothing outside the payload is
+ * consulted, so this reducer stays deterministic.
+ */
+registerReducer('pipeline.review.submitted', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as {
+    reviewUnitId: string
+    workItemId: string | null
+    unitName: string
+    repo: string
+    number: number
+    url: string | null
+    verdict: 'approve' | 'request_changes'
+    mode: 'sim' | 'real'
+  }
+  const touched: Touched[] = [{ kind: 'review_unit', id: p.reviewUnitId }]
+  if (p.workItemId) {
+    await tx.execute(sql`
+      insert into activities (id, work_item_id, event_id, kind, actor_type, actor_id, body, created_at)
+      values (${event.id}, ${p.workItemId}, ${event.id}, 'review_submitted', ${event.actorType},
+        ${event.actorId ?? 'pipeline'},
+        ${JSON.stringify({
+          unitName: p.unitName,
+          verdict: p.verdict,
+          repo: p.repo,
+          number: p.number,
+          url: p.url,
+          mode: p.mode,
+        })}::jsonb,
+        ${event.createdAt})
+      on conflict (id) do nothing
+    `)
+    touched.push({ kind: 'work_item', id: p.workItemId })
+  }
+  return touched
+})
+
+/**
+ * A merge Relay performed. The ticket does **not** move here — the
+ * `github.pr.merged` event the ingester emits owns that transition, and
+ * duplicating it would be a second, divergent path to Done. This is the audit
+ * line for the button press and the adapter call behind it.
+ */
+registerReducer('pipeline.merge.submitted', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as {
+    repo: string
+    number: number
+    prId: string | null
+    workItemId: string | null
+    method: string
+    mode: 'sim' | 'real'
+  }
+  const touched: Touched[] = p.prId ? [{ kind: 'pr', id: p.prId }] : []
+  if (p.workItemId) {
+    await tx.execute(sql`
+      insert into activities (id, work_item_id, event_id, kind, actor_type, actor_id, body, created_at)
+      values (${event.id}, ${p.workItemId}, ${event.id}, 'merge_submitted', ${event.actorType},
+        ${event.actorId ?? 'pipeline'},
+        ${JSON.stringify({ repo: p.repo, number: p.number, method: p.method, mode: p.mode })}::jsonb,
+        ${event.createdAt})
+      on conflict (id) do nothing
+    `)
+    touched.push({ kind: 'work_item', id: p.workItemId })
+  }
+  return touched
+})
+
 registerReducer('pipeline.draft.created', async (tx, event): Promise<Touched[]> => {
   const p = event.payload as {
     id: string; slackChannel: string; slackThreadTs: string

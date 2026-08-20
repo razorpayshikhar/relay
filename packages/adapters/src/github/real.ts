@@ -1,5 +1,5 @@
-import type { GitHubPort, PRData } from '../types'
-import { createGhRest, fetchPull, GitHubApiError, type Fetcher, type GhRest } from './rest'
+import type { GitHubPort, PRData, PRStatus } from '../types'
+import { createGhRest, fetchPull, fetchPullStatus, GitHubApiError, type Fetcher, type GhRest } from './rest'
 
 /**
  * Real GitHub port. Same three-and-a-bit methods as `createSimGitHub`, against
@@ -31,6 +31,13 @@ export function createRealGitHub(opts: RealGitHubOptions = {}): GitHubPort {
   return {
     async getPR(repo, n): Promise<PRData> {
       return fetchPull(rest, repo, n)
+    },
+
+    /** Two live reads (the pull plus its reviews), labelled `source: 'github'`.
+     * The review count is the number of reviews that really are on the pull
+     * request — the number the user went looking for and found empty. */
+    async getPRStatus(repo, n): Promise<PRStatus> {
+      return fetchPullStatus(rest, repo, n)
     },
 
     /** One comment per marker, edited in place on re-run (idempotent alongside

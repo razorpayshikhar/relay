@@ -3,11 +3,13 @@ import { apiGet, apiPost } from '../lib/api'
 import { useLiveRefresh } from '../lib/ws'
 import { navigate } from '../lib/router'
 import { useKeymap } from '../lib/keymap'
+import { useStore } from '../lib/store'
 import { EmptyState, PageHead, ScreenSkeleton, Chip, Micro, LimitNote, Kbd } from '../components/primitives'
 import { Markdown } from '../components/Markdown'
 import { DiffView } from '../components/DiffView'
 import { timeAgo, useBootstrap } from '../lib/bootstrap'
 import {
+  actionOutcome,
   actionsFor,
   countWord,
   describeDecision,
@@ -422,6 +424,7 @@ function Evidence({ item, agentName }: { item: AttentionItem; agentName: string 
  */
 export function Inbox() {
   const { data: boot } = useBootstrap()
+  const { pushToast } = useStore()
   const [items, setItems] = useState<AttentionItem[]>([])
   const [firstLoad, setFirstLoad] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -437,7 +440,10 @@ export function Inbox() {
   }
 
   useEffect(load, [])
-  useLiveRefresh(['attention', 'work_item'], load)
+  // `review_unit` matters here as much as `attention`: approving from the issue
+  // detail (or a second browser) flips the unit's status and resolves the queue
+  // entry, and this screen should not keep offering a decision that is settled.
+  useLiveRefresh(['attention', 'work_item', 'review_unit'], load)
 
   // Focus is tracked by decision id, not row index: the queue is re-ranked on
   // every refresh (staleness climbs with age), so an index would silently slide
@@ -456,17 +462,23 @@ export function Inbox() {
     else if (!items.some((i) => i.id === focusId)) setFocusId(items[0].id)
   }, [items, focusId])
 
-  async function act(id: string, fn: () => Promise<unknown>) {
+  async function act(item: AttentionItem, which: 'primary' | 'secondary') {
     // Working a queue means the next decision should be under the cursor when
     // this one leaves it — not a jump back to the top.
-    if (id === focusId) {
-      const i = items.findIndex((x) => x.id === id)
+    if (item.id === focusId) {
+      const i = items.findIndex((x) => x.id === item.id)
       setFocusId(items[i + 1]?.id ?? items[i - 1]?.id ?? null)
     }
-    setBusy(id)
+    setBusy(item.id)
     try {
-      await fn()
+      await handlers(item)[which]()
+      // Without this the only feedback is the card disappearing, which reads as
+      // "nothing happened" — and for a review unit something real did happen
+      // downstream (a GitHub review went out through the pipeline).
+      pushToast(actionOutcome(item.kind, which))
       load()
+    } catch (err) {
+      pushToast(`Couldn't record that: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setBusy(null)
     }
@@ -525,8 +537,8 @@ export function Inbox() {
     'list.peek': focused ? () => toggle(focused.id) : undefined,
     'list.open': focusedIssue ? () => navigate(`/issue/${focusedIssue.identifier}`) : undefined,
     'inbox.openPr': focusedPrUrl ? () => window.open(focusedPrUrl, '_blank', 'noreferrer') : undefined,
-    'inbox.approve': focused && busy !== focused.id ? () => act(focused.id, handlers(focused).primary) : undefined,
-    'inbox.reject': focused && busy !== focused.id ? () => act(focused.id, handlers(focused).secondary) : undefined,
+    'inbox.approve': focused && busy !== focused.id ? () => act(focused, 'primary') : undefined,
+    'inbox.reject': focused && busy !== focused.id ? () => act(focused, 'secondary') : undefined,
     escape: expanded ? () => setExpanded(null) : undefined,
   })
 
@@ -570,7 +582,6 @@ export function Inbox() {
         const score = Number(item.score)
         const scoreColor = score >= 7 ? 'var(--flag)' : 'var(--ink-mute)'
         const actions = actionsFor(item.kind)
-        const fns = handlers(item)
         const why = scoreBreakdown(item.score_components)
         const issue = subjectIssue(item)
         const pr = item.subject?.kind === 'review_unit' ? item.subject.pr : null
@@ -662,10 +673,10 @@ export function Inbox() {
                 )}
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <button className="btn btn-primary" disabled={busy === item.id} onClick={() => act(item.id, fns.primary)}>
+                  <button className="btn btn-primary" disabled={busy === item.id} onClick={() => act(item, 'primary')}>
                     {actions.primary}
                   </button>
-                  <button className="btn" disabled={busy === item.id} onClick={() => act(item.id, fns.secondary)}>
+                  <button className="btn" disabled={busy === item.id} onClick={() => act(item, 'secondary')}>
                     {actions.secondary}
                   </button>
                   <button className="btn-quiet" style={{ marginLeft: 4 }} onClick={() => toggle(item.id)}>

@@ -4,7 +4,16 @@ import { appendEvent } from '@relay/core'
 import type { AgentIdentity } from '@relay/mcp'
 import type { PipelineCtx } from '../bus'
 import { createAgentWorkAdapters } from '../adapters-factory'
-import { AgentRunGuardError, resolveAutonomy } from '../agent-run/guards'
+import {
+  AgentRunGuardError,
+  ModeUnavailableError,
+  REASONING_LABEL,
+  describeModes,
+  resolveAutonomy,
+  resolveReasoning,
+  resolveRunMode,
+  type RequestedMode,
+} from '../agent-run/guards'
 import { abortRun, isRunLive, startAgentRun } from '../agent-run/runner'
 
 /**
@@ -20,10 +29,41 @@ import { abortRun, isRunLive, startAgentRun } from '../agent-run/runner'
  * ticket's Provenance feed, and the WS push.
  */
 export function registerAgentRunRoutes(app: FastifyInstance, ctx: PipelineCtx) {
-  const agentWork = createAgentWorkAdapters(ctx.db, ctx.config)
-
   app.post('/api/items/:id/agent-run', async (req, reply) => {
     const { id } = req.params as { id: string }
+    const requested = readRequestedMode(req)
+    if (requested === null) {
+      return reply.code(400).send({ error: '`mode` must be "simulated" or "real"', code: 'bad_mode' })
+    }
+
+    /**
+     * The per-run mode, resolved before anything else happens. Two properties
+     * matter and both are tested:
+     *
+     *  - a requested `real` on a server that is not configured for it is
+     *    **refused** with the variables to set — never quietly simulated;
+     *  - a requested `simulated` narrows the adapters for this run only, so a
+     *    demo given on a real-mode server physically cannot reach GitHub.
+     */
+    let mode
+    try {
+      mode = resolveRunMode(
+        {
+          githubMode: ctx.config.modes.github,
+          autonomy: ctx.config.agentRun.autonomy,
+          llmMode: ctx.config.modes.llm,
+        },
+        requested,
+      )
+    } catch (err) {
+      if (err instanceof ModeUnavailableError) {
+        return reply.code(400).send({ error: err.message, code: err.code, blockedBy: err.blockedBy })
+      }
+      throw err
+    }
+    // Built per run, because an opt-down swaps the ports. Construction is
+    // cheap — no connections, no credentials read until a call is made.
+    const agentWork = createAgentWorkAdapters(ctx.db, ctx.config, mode.githubMode)
     // `id::text = …` on purpose: Postgres coerces the bound literal to uuid
     // before it considers the `or` branch, so a bare `id = ${id}` 500s on a
     // TEAM-N param (the same bug already fixed in /api/agents/:id).
@@ -59,7 +99,7 @@ export function registerAgentRunRoutes(app: FastifyInstance, ctx: PipelineCtx) {
     try {
       const run = await startAgentRun(
         { db: ctx.db, config: ctx.config, adapters: ctx.adapters, ...agentWork },
-        { item, agent, requestedBy: currentUser(req) },
+        { item, agent, requestedBy: currentUser(req), mode },
       )
       return {
         ok: true,
@@ -69,6 +109,10 @@ export function registerAgentRunRoutes(app: FastifyInstance, ctx: PipelineCtx) {
         baseBranch: run.baseBranch,
         cwd: run.cwd,
         autonomy: run.autonomy,
+        mode: mode.githubMode,
+        reasoning: run.reasoning,
+        reasoningLabel: REASONING_LABEL[run.reasoning],
+        optedDown: mode.optedDown,
         agent: { id: agent.id, name: agent.name },
       }
     } catch (err) {
@@ -150,22 +194,67 @@ export function registerAgentRunRoutes(app: FastifyInstance, ctx: PipelineCtx) {
   })
 }
 
-/** Adds "is this process still running it?" — the DB alone can't know. */
+/**
+ * Two things the DB row cannot say for itself:
+ *
+ *  - `live` — whether *this* process is still running it;
+ *  - `reasoning` / `reasoningLabel` — how honestly to present it. Derived from
+ *    the run's own recorded `mode` and `llm_mode`, so a historical run is
+ *    labelled by what it actually did rather than by how the server is
+ *    configured right now.
+ */
 function withLive(row: unknown): Record<string, unknown> {
   const r = row as Record<string, unknown>
-  return { ...r, live: r.status === 'running' && isRunLive(String(r.id)) }
+  const reasoning = resolveReasoning({
+    githubMode: r.mode === 'real' ? 'real' : 'sim',
+    llmMode: typeof r.llm_mode === 'string' ? r.llm_mode : 'sim',
+  })
+  return {
+    ...r,
+    live: r.status === 'running' && isRunLive(String(r.id)),
+    reasoning,
+    reasoningLabel: REASONING_LABEL[reasoning],
+  }
 }
 
-/** What the *current* config would allow, so the UI can say so before you click. */
+/**
+ * What this server would allow, so the UI can state it *before* you click —
+ * including, when a real run is unavailable, exactly which variables to set.
+ * The alternative (a Run button that silently simulates) is the thing this
+ * whole change exists to remove.
+ */
 function currentAutonomy(ctx: PipelineCtx) {
   const level = resolveAutonomy({ githubMode: ctx.config.modes.github, autonomy: ctx.config.agentRun.autonomy })
+  const modes = describeModes({
+    githubMode: ctx.config.modes.github,
+    autonomy: ctx.config.agentRun.autonomy,
+    llmMode: ctx.config.modes.llm,
+  })
   return {
     level,
     mode: ctx.config.modes.github,
+    llmMode: ctx.config.modes.llm,
     repo: ctx.config.agentRun.sandboxRepo,
     cwd: ctx.config.agentRun.sandboxDir,
     timeoutMs: ctx.config.agentRun.timeoutMs,
+    // Mode availability — see `describeModes`.
+    defaultMode: modes.default,
+    realAvailable: modes.realAvailable,
+    realBlockedBy: modes.realBlockedBy,
+    reasoning: modes.reasoning,
+    reasoningLabel: REASONING_LABEL[modes.reasoning],
+    /** The label a deliberately simulated run would get on this server. */
+    simulatedReasoning: resolveReasoning({ githubMode: 'sim', llmMode: ctx.config.modes.llm }),
   }
+}
+
+/** `undefined` = no preference (use the server default); `null` = malformed. */
+function readRequestedMode(req: FastifyRequest): RequestedMode | undefined | null {
+  const body = req.body as { mode?: unknown } | undefined | null
+  const raw = body?.mode
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (raw === 'simulated' || raw === 'real') return raw
+  return null
 }
 
 async function resolveClaudeCodeAgent(ctx: PipelineCtx): Promise<AgentIdentity | null> {

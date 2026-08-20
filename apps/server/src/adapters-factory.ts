@@ -70,8 +70,19 @@ export interface AgentWorkAdapters {
   pullRequests: PullRequestPort
 }
 
-export function createAgentWorkAdapters(db: Db, config: RelayConfig): AgentWorkAdapters {
-  if (config.modes.github === 'real') {
+/**
+ * `githubMode` overrides `config.modes.github` for **one run**, and only ever
+ * downwards — the route resolves it through `resolveRunMode()`, which refuses
+ * an escalation before it gets here. This is what lets a server configured for
+ * real autonomy still be asked for a simulated run: the sim ports write to
+ * `sim_state`, so an opted-down run physically cannot reach GitHub.
+ */
+export function createAgentWorkAdapters(
+  db: Db,
+  config: RelayConfig,
+  githubMode: RelayConfig['modes']['github'] = config.modes.github,
+): AgentWorkAdapters {
+  if (githubMode === 'real') {
     return {
       coding: createRealCodingAgent({ logger: config.logger }),
       git: createRealGit({ logger: config.logger }),

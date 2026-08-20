@@ -1,5 +1,6 @@
 export * from './types'
 export * from './github/sim'
+export * from './github/status'
 export * from './github/rest'
 export * from './github/real'
 export * from './slack/sim'

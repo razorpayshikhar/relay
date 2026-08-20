@@ -3,7 +3,7 @@ import { buildApp } from './app'
 import { loadDotEnv } from './env'
 import { loadConfig } from './config'
 import { createAdapters } from './adapters-factory'
-import { startBus } from './bus'
+import { startBus, type PipelineCtx } from './bus'
 import { startCron } from './cron'
 import { startGithubIngester } from './ingest/github-poll'
 import { startSlackIngester } from './ingest/slack-socket'
@@ -23,7 +23,7 @@ loadDotEnv()
 const cfg = loadConfig(process.env)
 const db = createDb(cfg.databaseUrl)
 const adapters = createAdapters(db, cfg)
-const ctx = { db, adapters, config: cfg }
+const ctx: PipelineCtx = { db, adapters, config: cfg }
 
 // Task Done → story Done → epic Done. Registered before the bus starts so the
 // boot-time catch-up scan sees it.
@@ -37,7 +37,12 @@ const app = buildApp(cfg, ctx)
 // mode keeps its signed webhooks and never starts this.
 cfg.logger = { info: (o, m) => app.log.info(o as object, m), error: (o, m) => app.log.error(o as object, m) }
 const ingester =
-  cfg.modes.github === 'real' ? startGithubIngester({ db, config: cfg }) : { stop: () => {} }
+  cfg.modes.github === 'real' ? startGithubIngester({ db, config: cfg }) : { stop: () => {}, tick: undefined }
+
+// A merge Relay performs is a change to the repo Relay is already polling, so it
+// closes its own loop through the ingester rather than through a second code
+// path — this just means it doesn't have to wait for the next tick.
+ctx.ingesterTick = ingester.tick
 
 /**
  * Real Slack's inbound half. Socket Mode is the default (and only automatic)

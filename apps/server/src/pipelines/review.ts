@@ -148,8 +148,24 @@ onEvent(['github.pr.opened', 'github.pr.synchronize'], async (event, ctx) => {
 
   const commentBody = renderComment(units, decomposeWarnings, totalLines, clearedLines)
 
+  // Same treatment as a review verdict: the analysis comment either lands on the
+  // pull request or lands in `sim_state`, and which one it was is recorded rather
+  // than left to be inferred from the server's current mode.
   await claimOnce(ctx.db, 'github-comment', event.id, async () => {
     await ctx.adapters.github.upsertComment(p.repo, p.number, 'relay-analysis', commentBody)
+    await appendEvent(ctx.db, {
+      source: 'system',
+      type: 'pipeline.comment.posted',
+      actorType: 'system',
+      payload: {
+        repo: p.repo,
+        number: p.number,
+        marker: 'relay-analysis',
+        url: p.url ?? null,
+        workItemId: ticket?.id ?? null,
+        mode: ctx.config.modes.github,
+      },
+    })
   })
 })
 

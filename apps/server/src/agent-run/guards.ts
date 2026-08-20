@@ -12,6 +12,8 @@
  *   2. never push a default br. — computeBranch + assertPushableBranch
  *   3. explicit autonomy gate   — resolveAutonomy / canReachGitHub
  *   4. event-sourced audit      — the runner, not this file
+ *   5. merging is narrower still — canMerge (real mode, sandbox only, every
+ *      review unit cleared; no opt-in escape, ever)
  */
 
 export type GuardCode = 'repo_forbidden' | 'repo_mismatch' | 'repo_malformed' | 'branch_forbidden'
@@ -272,6 +274,155 @@ export function canReachGitHub(autonomy: Autonomy): boolean {
 /** Filing a pull request requires `pr` specifically. */
 export function canOpenPr(autonomy: Autonomy): boolean {
   return autonomy === 'pr'
+}
+
+/* ------------------------------------------------------------------------- *
+ * Guard 5. Merging.
+ *
+ * Every guard above protects a *push*. Merging is a different animal: it is
+ * outward-facing, it lands code on a base branch, and it is the hardest thing in
+ * this product to undo. So it gets its own guard rather than an inline condition
+ * at the callsite, it is strictly narrower than the push guards, and it is
+ * checked twice — once to decide whether the UI may even offer the button, and
+ * again in the pipeline immediately before the adapter call.
+ *
+ * Every one of these must hold. None of them has an escape hatch:
+ *
+ *   1. `GITHUB_MODE=real`. A simulated review never reached GitHub, so there is
+ *      nothing there to merge; sim mode does not get a merge button at all.
+ *   2. The repo owner is not in `FORBIDDEN_OWNERS` — with **no** opt-in
+ *      exception. `OPT_IN_REAL_REPOS` (razorpay/dcs) may receive a pushed
+ *      branch; it may never be merged by Relay.
+ *   3. Autonomy resolves to `pr` *for this repo*. Reusing `resolveAutonomy` +
+ *      `canOpenPr` is the point: an opted-in real repo is capped at `branch`, so
+ *      a repo Relay may not open a pull request against can never be merged
+ *      either. Widening merge would require widening the PR gate first.
+ *   4. The repo is the configured sandbox (`assertSandboxRepo`).
+ *   5. The PR is open, and GitHub says it is mergeable.
+ *   6. Every review unit is resolved. This is the human gate: Relay does not
+ *      merge work a person has not cleared.
+ * ------------------------------------------------------------------------- */
+
+export type MergeRefusalCode =
+  | 'mode_simulated'
+  | 'repo_forbidden'
+  | 'autonomy_too_low'
+  | 'repo_not_sandbox'
+  | 'pr_not_open'
+  | 'pr_not_mergeable'
+  | 'units_unresolved'
+
+export interface MergeRefusal {
+  code: MergeRefusalCode
+  /** Said in the product, verbatim. */
+  message: string
+}
+
+export interface MergeContext {
+  repo: string
+  githubMode: 'sim' | 'real'
+  /** Raw `RELAY_AGENT_AUTONOMY`, unresolved — the guard resolves it itself. */
+  autonomy: string | undefined
+  sandboxRepo: string
+  prState: 'open' | 'merged' | 'closed'
+  /** GitHub's answer. `null` = still computing; refused, but with a different
+   * sentence, because retrying in a moment is the right move. */
+  mergeable: boolean | null
+  /** How many review units on this PR are neither approved nor changes-requested. */
+  unresolvedUnits: number
+}
+
+export interface MergeVerdict {
+  allowed: boolean
+  refusals: MergeRefusal[]
+}
+
+/**
+ * Pure. Returns *every* reason a merge is refused, not just the first — the UI
+ * shows the whole list, because "you cannot merge" with one of three reasons
+ * named is the kind of half-answer that sends people to the terminal.
+ */
+export function canMerge(ctx: MergeContext): MergeVerdict {
+  const refusals: MergeRefusal[] = []
+  const full = normalizeRepo(ctx.repo)
+  const owner = full.split('/')[0]?.toLowerCase() ?? ''
+
+  if (ctx.githubMode !== 'real') {
+    refusals.push({
+      code: 'mode_simulated',
+      message:
+        'This server is running GITHUB_MODE=sim, so the reviews on this pull request were recorded in the simulator and never sent to GitHub. There is nothing on GitHub to merge. Restart with GITHUB_MODE=real to work against the real pull request.',
+    })
+  }
+
+  // No opt-in escape, deliberately: `OPT_IN_REAL_REPOS` opens a *push* for one
+  // repo. It does not open a merge, and this check is what says so in code.
+  if (FORBIDDEN_OWNERS.includes(owner as (typeof FORBIDDEN_OWNERS)[number])) {
+    refusals.push({
+      code: 'repo_forbidden',
+      message: `"${full}" is owned by "${owner}" — Relay never merges into a razorpay repository, at any autonomy level and with any opt-in. Merge it yourself on GitHub.`,
+    })
+  }
+
+  const autonomy = resolveAutonomy({ githubMode: ctx.githubMode, autonomy: ctx.autonomy, repo: full })
+  if (!canOpenPr(autonomy)) {
+    refusals.push({
+      code: 'autonomy_too_low',
+      message:
+        `Autonomy for "${full}" resolves to \`${autonomy}\`, not \`pr\`. Relay will not merge a pull request into a repo it is not allowed to open one against` +
+        (OPT_IN_REAL_REPOS.includes(full.toLowerCase() as (typeof OPT_IN_REAL_REPOS)[number])
+          ? ' — this repo is capped at `branch` on purpose.'
+          : '. Set RELAY_AGENT_AUTONOMY=pr.'),
+    })
+  }
+
+  try {
+    assertSandboxRepo({ target: full, sandboxRepo: ctx.sandboxRepo })
+  } catch (err) {
+    refusals.push({
+      code: 'repo_not_sandbox',
+      message:
+        err instanceof AgentRunGuardError
+          ? err.message
+          : `"${full}" is not the configured sandbox repo "${normalizeRepo(ctx.sandboxRepo)}".`,
+    })
+  }
+
+  if (ctx.prState !== 'open') {
+    refusals.push({
+      code: 'pr_not_open',
+      message: `This pull request is already ${ctx.prState}.`,
+    })
+  }
+
+  if (ctx.mergeable !== true) {
+    refusals.push({
+      code: 'pr_not_mergeable',
+      message:
+        ctx.mergeable === null
+          ? 'GitHub has not finished testing the merge yet — it reports `mergeable: null`. Give it a moment and look again.'
+          : 'GitHub says this pull request is not mergeable — there are conflicts or a failing required check. Resolve them on GitHub first.',
+    })
+  }
+
+  if (ctx.unresolvedUnits > 0) {
+    refusals.push({
+      code: 'units_unresolved',
+      message: `${ctx.unresolvedUnits} review unit${ctx.unresolvedUnits === 1 ? '' : 's'} still ${
+        ctx.unresolvedUnits === 1 ? 'wants' : 'want'
+      } a decision. Relay does not merge work nobody has cleared.`,
+    })
+  }
+
+  return { allowed: refusals.length === 0, refusals }
+}
+
+export class MergeRefusedError extends Error {
+  readonly code = 'merge_refused'
+  constructor(readonly refusals: MergeRefusal[]) {
+    super(`refusing to merge: ${refusals.map((r) => r.message).join(' ')}`)
+    this.name = 'MergeRefusedError'
+  }
 }
 
 /* ------------------------------------------------------------------------- *

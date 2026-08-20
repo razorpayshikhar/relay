@@ -12,10 +12,22 @@ import { Micro, Rule } from './primitives'
  * and Relay commits, pushes and opens the pull request on its behalf behind the
  * guards in `apps/server/src/agent-run/guards.ts`.
  *
- * The panel shows the stage, the session's own narration as it arrives, and the
- * PR when it lands. The old copy-the-command path is still here as a secondary
- * affordance — some people would rather drive it themselves — just not as the
- * primary one.
+ * **Every run says what it was.** Three modes, and a demo where the audience
+ * cannot tell them apart is worse than no feature at all:
+ *
+ *   simulated                  narration replayed from fixtures; nothing left
+ *                              this machine
+ *   simulated, real reasoning  LLM_MODE=real + GITHUB_MODE=sim: a real model
+ *                              planned it against the sandbox's real files,
+ *                              with no writes to GitHub
+ *   real                       a real Claude Code session, real branch, real PR
+ *
+ * The stamp is on the run itself, not tucked into a side rail, and it is carried
+ * by the run row (`reasoning`), so a run from last week is labelled by what it
+ * actually did rather than by how the server is configured now.
+ *
+ * The old copy-the-command path is still here as a secondary affordance — some
+ * people would rather drive it themselves — just not as the primary one.
  */
 
 export interface HandoffResponse {
@@ -28,12 +40,32 @@ export interface HandoffResponse {
 
 type Autonomy = 'simulated' | 'local' | 'pr'
 
+/** Which of the three things a run actually was. Server-side truth — see
+ * `resolveReasoning` in `apps/server/src/agent-run/guards.ts`. */
+type Reasoning = 'simulated' | 'simulated_real_reasoning' | 'real'
+
+interface BlockedBy {
+  env: string
+  need: string
+  got: string
+}
+
 interface AutonomyInfo {
   level: Autonomy
   mode: 'sim' | 'real'
+  llmMode: string
   repo: string
   cwd: string
   timeoutMs: number
+  /** What a click with no explicit choice gets. */
+  defaultMode: 'simulated' | 'real'
+  realAvailable: boolean
+  /** Exactly what to set when it is not. The UI never guesses this. */
+  realBlockedBy: BlockedBy[]
+  reasoning: Reasoning
+  reasoningLabel: string
+  /** How a deliberately simulated run would be labelled on this server. */
+  simulatedReasoning: Reasoning
 }
 
 interface AgentRun {
@@ -42,6 +74,9 @@ interface AgentRun {
   stage: string
   autonomy: Autonomy
   mode: 'sim' | 'real'
+  llm_mode: string
+  reasoning: Reasoning
+  reasoningLabel: string
   repo: string
   branch: string
   held: boolean
@@ -73,6 +108,163 @@ const AUTONOMY_COPY: Record<Autonomy, string> = {
   pr: 'Pushes and opens a real pull request',
 }
 
+/**
+ * The three stamps, in Atelier's grammar. Two independent signals, so the eye
+ * can read both at once:
+ *
+ *  - **the hatch** means simulated. Real work is solid material; a simulation
+ *    is not, and it should look like it from across a room.
+ *  - **the edge colour** says who reasoned: hairline for a fixture, indigo
+ *    `--accent` for a real model, gold `--flag` for a real session — gold
+ *    because a real run opens a real pull request, which is precisely the
+ *    thing that wants a human.
+ */
+const HATCH = 'repeating-linear-gradient(135deg, transparent 0 6px, var(--rule) 6px 7px)'
+
+const REASONING: Record<Reasoning, { label: string; gloss: string; ink: string; edge: string; fill: string; hatch: boolean }> = {
+  simulated: {
+    label: 'Simulated',
+    gloss: 'Narration and diff replayed from fixtures. Nothing left this machine.',
+    ink: 'var(--ink-mute)',
+    edge: 'var(--rule-strong)',
+    fill: 'transparent',
+    hatch: true,
+  },
+  simulated_real_reasoning: {
+    label: 'Simulated · real reasoning',
+    gloss: 'A real model planned this against the sandbox’s actual files. No writes to GitHub.',
+    ink: 'var(--accent)',
+    edge: 'var(--accent)',
+    fill: 'transparent',
+    hatch: true,
+  },
+  real: {
+    label: 'Real',
+    gloss: 'A real Claude Code session, a real branch, a real pull request.',
+    ink: 'var(--flag)',
+    edge: 'var(--flag-edge)',
+    fill: 'var(--flag-wash)',
+    hatch: false,
+  },
+}
+
+/** The mode mark. Deliberately the loudest thing in the panel. */
+function ModeStamp({ reasoning, note, compact = false }: { reasoning: Reasoning; note?: ReactNode; compact?: boolean }) {
+  const m = REASONING[reasoning]
+  return (
+    <div
+      data-reasoning={reasoning}
+      style={{
+        borderRadius: 'var(--radius)',
+        border: `1px solid ${m.edge}`,
+        boxShadow: `inset 2px 0 0 ${m.ink}`,
+        background: m.hatch ? HATCH : m.fill,
+        padding: compact ? '7px 10px' : '9px 11px',
+      }}
+    >
+      <div style={{ fontSize: 10.5, letterSpacing: '0.14em', textTransform: 'uppercase', color: m.ink }}>{m.label}</div>
+      <div style={{ fontSize: 11, color: 'var(--ink-mute)', lineHeight: 1.55, marginTop: 4 }}>{m.gloss}</div>
+      {note && <div style={{ fontSize: 11, color: 'var(--ink-faint)', lineHeight: 1.55, marginTop: 4 }}>{note}</div>}
+    </div>
+  )
+}
+
+/**
+ * The per-run choice. Only ever an **opt-down**: when the server cannot open a
+ * pull request, this says so and names the two variables, rather than offering a
+ * "real" button that quietly simulates.
+ */
+function ModePicker({
+  info,
+  choice,
+  onChoose,
+  disabled,
+}: {
+  info: AutonomyInfo
+  choice: 'simulated' | 'real'
+  onChoose: (m: 'simulated' | 'real') => void
+  disabled: boolean
+}) {
+  if (!info.realAvailable) {
+    return (
+      <div style={{ marginTop: 10 }}>
+        <ModeStamp reasoning={info.simulatedReasoning} note={<span className="mono">{info.repo}</span>} compact />
+        <div
+          style={{
+            marginTop: 8,
+            padding: '8px 10px',
+            border: '1px solid var(--flag-edge)',
+            background: 'var(--flag-wash)',
+            borderRadius: 'var(--radius)',
+            fontSize: 11,
+            lineHeight: 1.6,
+            color: 'var(--ink-mute)',
+          }}
+        >
+          <div style={{ fontSize: 10.5, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--flag)' }}>
+            Real runs unavailable
+          </div>
+          <div style={{ marginTop: 5 }}>
+            This server cannot open a pull request. Restart it with{' '}
+            {info.realBlockedBy.map((b, i) => (
+              <span key={b.env}>
+                {i > 0 ? ' and ' : ''}
+                <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-2)' }}>
+                  {b.env}={b.need}
+                </code>
+              </span>
+            ))}
+            .
+          </div>
+          <div style={{ marginTop: 4, color: 'var(--ink-faint)' }}>
+            Currently {info.realBlockedBy.map((b) => `${b.env}=${b.got}`).join(', ')}.
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Micro style={{ marginBottom: 7 }}>Run as</Micro>
+      <div style={{ display: 'flex', gap: 18, marginBottom: 9 }}>
+        {(['real', 'simulated'] as const).map((m) => {
+          const selected = choice === m
+          const ink = m === 'real' ? REASONING.real.ink : REASONING[info.simulatedReasoning].ink
+          return (
+            <button
+              key={m}
+              onClick={() => onChoose(m)}
+              disabled={disabled}
+              className="btn-quiet"
+              style={{
+                padding: '2px 0 5px',
+                borderBottom: `2px solid ${selected ? ink : 'transparent'}`,
+                color: selected ? 'var(--ink)' : 'var(--ink-faint)',
+                fontSize: 10.5,
+                letterSpacing: '0.14em',
+                textTransform: 'uppercase',
+              }}
+            >
+              {m === 'real' ? 'Real' : 'Simulated'}
+            </button>
+          )
+        })}
+      </div>
+      <ModeStamp
+        reasoning={choice === 'real' ? 'real' : info.simulatedReasoning}
+        note={
+          <>
+            <span className="mono">{info.repo}</span>
+            {choice === 'simulated' ? ' · opting down: this server could open a real pull request' : ''}
+          </>
+        }
+        compact
+      />
+    </div>
+  )
+}
+
 export function DelegateToClaudeCode({
   itemId,
   identifier,
@@ -89,6 +281,8 @@ export function DelegateToClaudeCode({
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [handoff, setHandoff] = useState<HandoffResponse | null>(null)
+  /** null until the server has told us what it allows — never assume 'real'. */
+  const [choice, setChoice] = useState<'simulated' | 'real' | null>(null)
   const runIdRef = useRef<string | null>(null)
 
   const load = useCallback(() => {
@@ -96,6 +290,9 @@ export function DelegateToClaudeCode({
     apiGet<{ runs: AgentRun[]; autonomy: AutonomyInfo }>(`/api/items/${itemId}/agent-runs`)
       .then((res) => {
         setAutonomy(res.autonomy)
+        // The server's own default. A user choice, once made, survives reloads;
+        // but it is clamped below, so it can never outlive the server's env.
+        setChoice((c) => (c === null ? res.autonomy.defaultMode : c))
         const latest = res.runs[0] ?? null
         setRun(latest)
         runIdRef.current = latest?.id ?? null
@@ -118,11 +315,18 @@ export function DelegateToClaudeCode({
     return () => clearInterval(t)
   }, [isRunning, load])
 
+  // The UI can never escalate: if the server says real is unavailable, the
+  // request goes out as `simulated` whatever is in local state. The server
+  // refuses an escalation anyway — this just means the button never lies about
+  // what it is about to do.
+  const requestedMode: 'simulated' | 'real' =
+    autonomy && !autonomy.realAvailable ? 'simulated' : (choice ?? autonomy?.defaultMode ?? 'simulated')
+
   async function start() {
     setStarting(true)
     setError(null)
     try {
-      const res = await apiPost<{ runId: string }>(`/api/items/${itemId}/agent-run`)
+      const res = await apiPost<{ runId: string }>(`/api/items/${itemId}/agent-run`, { mode: requestedMode })
       runIdRef.current = res.runId
       onDelegated?.()
       load()

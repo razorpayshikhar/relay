@@ -135,6 +135,29 @@ export function actionsFor(kind: string): { primary: string; secondary: string }
   return ACTIONS[kind] ?? DEFAULT_ACTIONS
 }
 
+/**
+ * What actually happened, said out loud after a decision is actioned.
+ *
+ * The user's complaint about these buttons was that they "do not do anything" —
+ * the only feedback was the card vanishing. A review unit really does submit a
+ * GitHub review through the pipeline, so say so; everything else only flips
+ * `attention_items.status`, so say *that* rather than implying the issue itself
+ * moved.
+ */
+export function actionOutcome(kind: string, which: 'primary' | 'secondary'): string {
+  if (kind === 'review_unit') {
+    return which === 'primary'
+      ? 'Approved — the review is submitted on the pull request.'
+      : 'Sent back — changes requested on the pull request.'
+  }
+  if (kind === 'draft_confirm') {
+    return which === 'primary' ? 'Confirmed — the ticket is in the ledger.' : 'Discarded — nothing was filed.'
+  }
+  return which === 'primary'
+    ? 'Cleared from your queue — the issue itself is unchanged.'
+    : 'Dismissed from your queue — the issue itself is unchanged.'
+}
+
 /** Two decimals, trailing zeros trimmed — `1.0076…` reads as `1.01`, `3` as `3`. */
 export function round2(n: number): string {
   return String(Number(n.toFixed(2)))

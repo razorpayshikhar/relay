@@ -5,6 +5,8 @@ import { newId } from '@relay/shared'
 import type { PipelineCtx } from '../bus'
 import { generateStandupOnDemand, postStandupToSlack } from '../pipelines/standup'
 import { loadInboxSubjects, loadAttentionDetail, type AttentionRow } from '../inbox/subjects'
+import { destinationForUnit, findPrById, loadPrCardStatuses, loadPrReadiness } from '../pr-status/load'
+import { reviewDestination } from '../pr-status/readiness'
 
 function currentUser(req: any): string {
   return (req.headers['x-relay-user'] as string) ?? 'ridham'
@@ -368,7 +370,26 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
     // Inbox ended up offering Approve / Request changes on a code change with no
     // PR, no issue, no file list and no way to look at any of it.
     const subjects = await loadInboxSubjects(ctx.db, items as AttentionRow[])
-    return { items: items.map((i: any) => ({ ...i, subject: subjects.get(i.id) ?? { kind: 'other' } })) }
+
+    // The pull request behind a review decision, and whether it is ready — the
+    // question the user was left holding after approving ("what happens now").
+    // Batched per PR (apps/server/src/pr-status/load.ts) with a short-TTL cache
+    // in front of the GitHub port, so the whole queue stays one round trip.
+    const prIds = [...subjects.values()]
+      .map((s) => (s.kind === 'review_unit' ? s.pr?.id : undefined))
+      .filter((v): v is string => typeof v === 'string')
+    const prStatuses = await loadPrCardStatuses(
+      { db: ctx.db, github: ctx.adapters.github, config: ctx.config },
+      prIds,
+    )
+
+    return {
+      items: items.map((i: any) => {
+        const subject = subjects.get(i.id) ?? { kind: 'other' as const }
+        const prId = subject.kind === 'review_unit' ? subject.pr?.id : undefined
+        return { ...i, subject, prStatus: (prId && prStatuses.get(prId)) || null }
+      }),
+    }
   })
 
   /** One decision, with the expensive half attached: the diff hunks for a review
@@ -578,24 +599,69 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
    * only flips the attention item's status — it doesn't emit the `ui.review_unit.*`
    * event the inbox pipeline listens on to actually submit the GitHub review. No
    * such route existed pre-UI (see BUILDLOG); added so the Inbox's Approve button
-   * drives the real side-effect instead of just clearing the card. */
+   * drives the real side-effect instead of just clearing the card.
+   *
+   * Both responses now carry `destination` and the PR's readiness afterwards, so
+   * the UI can say *where the review went* and whether that was the last unit —
+   * the two things the user was left guessing at. Neither is computed in the
+   * browser: `destination` comes from the server's own `GITHUB_MODE`, which is
+   * the only thing that decides whether a review reaches GitHub at all. */
   app.post('/api/review-units/:id/approve', async (req) => {
     const { id } = req.params as { id: string }
     const body = req.body as { attentionItemId?: string }
+    const destination = await destinationForUnit(ctx.db, ctx.config, id)
     await appendEvent(ctx.db, {
       source: 'ui', type: 'ui.review_unit.approved', actorType: 'human', actorId: currentUser(req),
       payload: { reviewUnitId: id, attentionItemId: body.attentionItemId ?? id },
     })
-    return { ok: true }
+    return { ok: true, destination: withVerdict(destination, 'approve'), readiness: await readinessAfter(ctx, destination) }
   })
 
   app.post('/api/review-units/:id/request-changes', async (req) => {
     const { id } = req.params as { id: string }
     const body = req.body as { attentionItemId?: string }
+    const destination = await destinationForUnit(ctx.db, ctx.config, id)
     await appendEvent(ctx.db, {
       source: 'ui', type: 'ui.review_unit.changes_requested', actorType: 'human', actorId: currentUser(req),
       payload: { reviewUnitId: id, attentionItemId: body.attentionItemId ?? id },
     })
-    return { ok: true }
+    return {
+      ok: true,
+      destination: withVerdict(destination, 'request_changes'),
+      readiness: await readinessAfter(ctx, destination),
+    }
   })
+}
+
+/** The destination sentence, re-rendered for the verdict that was actually taken
+ * ("Approved — …" vs "Changes requested — …"). */
+function withVerdict(
+  destination: Awaited<ReturnType<typeof destinationForUnit>>,
+  verdict: 'approve' | 'request_changes',
+) {
+  if (!destination) return null
+  return {
+    ...destination,
+    ...reviewDestination({
+      githubMode: destination.mode,
+      repo: destination.target.split('#')[0]!,
+      number: Number(destination.target.split('#')[1]),
+      url: destination.url,
+      verdict,
+    }),
+    prId: destination.prId,
+  }
+}
+
+/**
+ * The PR's readiness *after* the decision. `appendEvent` runs the reducer in the
+ * same transaction, so by the time the route resumes the unit's status is
+ * already flipped — which is what makes "that was the last one, it's ready to
+ * merge" sayable in the response to the click that made it true.
+ */
+async function readinessAfter(ctx: PipelineCtx, destination: Awaited<ReturnType<typeof destinationForUnit>>) {
+  if (!destination) return null
+  const pr = await findPrById(ctx.db, destination.prId)
+  if (!pr) return null
+  return loadPrReadiness({ db: ctx.db, github: ctx.adapters.github, config: ctx.config }, pr, { fresh: true })
 }
