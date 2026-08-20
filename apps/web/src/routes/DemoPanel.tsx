@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiPost, demoGet, demoPost, getDemoKey, setDemoKey } from '../lib/api'
 import { useBootstrap } from '../lib/bootstrap'
 import { DelegateToClaudeCode } from '../components/DelegateToClaudeCode'
+import { Band, Micro, PageHead } from '../components/primitives'
 
 interface SimStateRow {
   kind: 'slack_channel' | 'github_pr'
@@ -49,6 +50,11 @@ function summarize(e: EventRow): string {
   }
 }
 
+/**
+ * The demo control panel. Not in the mockup, so it extends the same grammar —
+ * bands and hairlines rather than cards — while staying dense and fully
+ * usable, because this is the screen that gets clicked through live.
+ */
 export function DemoPanel() {
   const { data: boot, reload: reloadBoot } = useBootstrap()
   const [simState, setSimState] = useState<SimStateRow[]>([])
@@ -148,8 +154,7 @@ export function DemoPanel() {
    * at it (`{identifier} {title}`). The F3 decomposition pipeline only files
    * a reviewer attention item when it can resolve a `TEAM-N` ref in the PR
    * title/branch/body to an existing work_items row — after a demo reset
-   * there's no such ticket lying around, so this closes that gap without
-   * requiring a separate "new issue" view (out of scope — see BUILDLOG).
+   * there's no such ticket lying around, so this closes that gap.
    */
   async function createTicket() {
     const team = boot.teams.find((t) => t.key === ticketTeamKey)
@@ -234,87 +239,108 @@ export function DemoPanel() {
   }
 
   return (
-    <div style={{ padding: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <h1 style={{ fontSize: 15, fontWeight: 590, margin: 0, color: 'var(--text-primary)' }}>Demo control panel</h1>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <input
-            className="input"
-            style={{ width: 160 }}
-            value={keyInput}
-            onChange={(e) => {
-              setKeyInput(e.target.value)
-              setDemoKey(e.target.value)
-            }}
-            placeholder="demo key"
-          />
-          <button className="btn" onClick={fireAlert}>
-            Fire incident alert
-          </button>
-          <button className="btn btn-danger" onClick={resetDemo}>
-            Reset demo
-          </button>
-        </div>
-      </div>
+    <div className="screen">
+      <PageHead
+        eyebrow="Drives the real pipelines — nothing here is faked downstream"
+        title="The control panel."
+        size={40}
+        aside={
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <input
+              className="input"
+              style={{ width: 150 }}
+              value={keyInput}
+              onChange={(e) => {
+                setKeyInput(e.target.value)
+                setDemoKey(e.target.value)
+              }}
+              placeholder="demo key"
+              aria-label="Demo key"
+            />
+            <button className="btn" onClick={fireAlert}>
+              Fire an incident
+            </button>
+            <button className="btn btn-flag" onClick={resetDemo}>
+              Reset everything
+            </button>
+          </div>
+        }
+      />
+
       {banner && (
-        <div className="card" style={{ marginBottom: 12, borderColor: 'var(--accent)', fontSize: 12 }}>
+        <div className="flag-panel" style={{ marginTop: 20, padding: '14px 18px', fontSize: 12.5, color: 'var(--ink-2)' }}>
           {banner}
         </div>
       )}
 
-      <div className="two-col">
-        <div className="card">
-          <div className="group-header" style={{ padding: '0 0 8px' }}>Slack simulator</div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 56, marginTop: 34 }}>
+        <div style={{ minWidth: 0 }}>
+          <Band label="Slack" note="post, then 🎫 to draft a ticket" />
           <div className="field">
             <label>Channel</label>
             <input className="input" value={slackChannel} onChange={(e) => setSlackChannel(e.target.value)} />
           </div>
           <div className="field">
-            <label>Message text</label>
+            <label>Message</label>
             <input className="input" value={slackText} onChange={(e) => setSlackText(e.target.value)} />
           </div>
-          <button className="btn btn-primary" onClick={postSlackMessage} style={{ marginBottom: 12 }}>
-            Post message
+          <button className="btn btn-primary" onClick={postSlackMessage}>
+            Post the message
           </button>
 
-          <div className="group-header" style={{ padding: '8px 0' }}>Channels</div>
-          <div className="scroll-panel">
-            {slackChannels.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>No sim messages yet.</div>}
-            {slackChannels.map((ch) => (
-              <div key={ch.key} style={{ marginBottom: 10 }}>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>{ch.key}</div>
-                {(ch.state.messages ?? []).map((m: any, i: number) => (
-                  <div key={i} className="sim-message">
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>
-                        <strong>{m.userId}</strong>: {m.text}
-                      </span>
-                      <button className="btn" style={{ padding: '2px 8px' }} onClick={() => reactTicket(ch.key, m.ts)}>
-                        🎫 react
-                      </button>
+          <div style={{ marginTop: 30 }}>
+            <Band label="Channels" count={slackChannels.length} />
+            <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+              {slackChannels.length === 0 && (
+                <div style={{ fontSize: 12, color: 'var(--ink-faint)' }}>Nothing posted yet.</div>
+              )}
+              {slackChannels.map((ch) => (
+                <div key={ch.key} style={{ marginBottom: 18 }}>
+                  <Micro style={{ marginBottom: 8 }}>{ch.key}</Micro>
+                  {(ch.state.messages ?? []).map((m: any, i: number) => (
+                    <div key={i} style={{ padding: '10px 0', borderTop: '1px solid var(--rule)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'baseline' }}>
+                        <span style={{ fontSize: 12.5, color: 'var(--ink-2)', minWidth: 0 }}>
+                          <span style={{ color: 'var(--ink)' }}>{m.userId}</span> · {m.text}
+                        </span>
+                        <button className="btn-quiet" style={{ flexShrink: 0 }} onClick={() => reactTicket(ch.key, m.ts)}>
+                          🎫 React
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'var(--ink-faint)', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
+                        ts {m.ts}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 10, color: 'var(--text-faint)' }}>ts {m.ts}</div>
-                  </div>
-                ))}
-              </div>
-            ))}
+                  ))}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="card">
-          <div className="group-header" style={{ padding: '0 0 8px' }}>GitHub simulator</div>
+        <div style={{ minWidth: 0 }}>
+          <Band label="GitHub" note="opens PRs against the real webhook" />
 
-          <div className="field" style={{ background: 'var(--bg-hover)', padding: 10, borderRadius: 'var(--radius-m)' }}>
-            <label>Quick-create a ticket to reference in the PR (needed for reviewer routing)</label>
-            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-              <select className="input" style={{ width: 90 }} value={ticketTeamKey} onChange={(e) => setTicketTeamKey(e.target.value)}>
+          <div className="panel" style={{ marginBottom: 18 }}>
+            <Micro style={{ marginBottom: 10 }}>First, a thread for the PR to reference</Micro>
+            <div style={{ fontSize: 12, color: 'var(--ink-faint)', marginBottom: 12, lineHeight: 1.6 }}>
+              Reviewer routing only fires when the PR title carries a TEAM-N ref that resolves to a real thread.
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select
+                className="input"
+                style={{ width: 86 }}
+                value={ticketTeamKey}
+                onChange={(e) => setTicketTeamKey(e.target.value)}
+                aria-label="Team"
+              >
                 {boot.teams.map((t) => (
                   <option key={t.id} value={t.key}>
                     {t.key}
                   </option>
                 ))}
               </select>
-              <input className="input" value={ticketTitle} onChange={(e) => setTicketTitle(e.target.value)} />
+              <input className="input" value={ticketTitle} onChange={(e) => setTicketTitle(e.target.value)} aria-label="Thread title" />
               <button className="btn" onClick={createTicket}>
                 Create
               </button>
@@ -338,78 +364,89 @@ export function DemoPanel() {
             <input className="input" value={ghAuthor} onChange={(e) => setGhAuthor(e.target.value)} />
           </div>
           <div className="field">
-            <label>Files (JSON array of {'{'}path,additions,deletions{'}'})</label>
-            <textarea className="textarea input" rows={3} value={ghFiles} onChange={(e) => setGhFiles(e.target.value)} />
+            <label>Files — JSON array of {'{'}path, additions, deletions{'}'}</label>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={ghFiles}
+              onChange={(e) => setGhFiles(e.target.value)}
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+            />
           </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+          <div style={{ display: 'flex', gap: 10 }}>
             <button className="btn btn-primary" onClick={openPR}>
-              Open PR
+              Open the PR
             </button>
             <button className="btn" onClick={() => mergePR(`${ghRepo}#${ghNumber}`, true)}>
-              Merge
+              Merge it
             </button>
             <button className="btn" onClick={() => mergePR(`${ghRepo}#${ghNumber}`, false)}>
-              Close
+              Close it
             </button>
           </div>
 
-          <div className="group-header" style={{ padding: '8px 0' }}>PRs</div>
-          <div className="scroll-panel">
-            {githubPRs.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>No sim PRs yet.</div>}
-            {githubPRs.map((pr) => (
-              <div key={pr.key} className="sim-pr">
-                <div>
-                  <strong>{pr.key}</strong> — {pr.state.title}
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>
-                  state: {pr.state.state ?? 'open'} · reviews: {(pr.state.reviews ?? []).length} · comments: {Object.keys(pr.state.comments ?? {}).length}
-                </div>
-                {(pr.state.reviews ?? []).map((r: any, i: number) => (
-                  <div key={i} style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    · {r.verdict}: {r.body}
+          <div style={{ marginTop: 30 }}>
+            <Band label="Pull requests" count={githubPRs.length} />
+            <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+              {githubPRs.length === 0 && <div style={{ fontSize: 12, color: 'var(--ink-faint)' }}>No PRs yet.</div>}
+              {githubPRs.map((pr) => (
+                <div key={pr.key} style={{ padding: '12px 0', borderTop: '1px solid var(--rule)' }}>
+                  <div style={{ fontSize: 12.5, color: 'var(--ink)' }}>
+                    {pr.key} — {pr.state.title}
                   </div>
-                ))}
-              </div>
-            ))}
+                  <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 4 }}>
+                    {pr.state.state ?? 'open'} · {(pr.state.reviews ?? []).length} review
+                    {(pr.state.reviews ?? []).length === 1 ? '' : 's'} · {Object.keys(pr.state.comments ?? {}).length} comment
+                    {Object.keys(pr.state.comments ?? {}).length === 1 ? '' : 's'}
+                  </div>
+                  {(pr.state.reviews ?? []).map((r: any, i: number) => (
+                    <div key={i} style={{ fontSize: 11.5, color: 'var(--ink-mute)', marginTop: 4 }}>
+                      {r.verdict} · {r.body}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="card" style={{ marginTop: 16 }}>
-        <div className="group-header" style={{ padding: '0 0 8px' }}>
-          Delegate to Claude Code — hand a ticket to a real agent session
+      <div style={{ marginTop: 44 }}>
+        <Band label="Hand a thread to a session" note="Relay never launches the agent itself" />
+        <div style={{ fontSize: 12.5, color: 'var(--ink-mute)', marginBottom: 14, maxWidth: '70ch', lineHeight: 1.6 }}>
+          Sets the thread's <strong style={{ color: 'var(--ink)' }}>delegate</strong> to the Claude Code agent — the assignee
+          stays the accountable human — appends the delegation event, then prints the command for you to run yourself.
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8, lineHeight: 1.5 }}>
-          Sets the ticket's <strong>delegate</strong> to the Claude Code agent (the assignee stays the accountable
-          human), appends the delegation event, then prints the command for you to run. Relay never launches the agent
-          itself.
-        </div>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
           <input
             className="input"
-            style={{ width: 140 }}
+            style={{ width: 130 }}
             value={delegateRef}
             onChange={(e) => setDelegateRef(e.target.value.toUpperCase())}
             placeholder="PAY-3"
+            aria-label="Thread identifier"
           />
-          <div style={{ flex: 1, minWidth: 280 }}>
-            {/* Keyed on the identifier so switching tickets resets the card. */}
+          <div style={{ flex: 1, minWidth: 300 }}>
+            {/* Keyed on the identifier so switching threads resets the card. */}
             <DelegateToClaudeCode key={delegateRef} itemId={delegateRef} identifier={delegateRef} compact />
           </div>
         </div>
       </div>
 
-      <div className="card" style={{ marginTop: 16 }}>
-        <div className="group-header" style={{ padding: '0 0 8px' }}>Live feed — what Relay is doing (polled every 2s)</div>
-        <div className="scroll-panel" style={{ maxHeight: 280 }}>
-          {events.length === 0 && <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>No events yet — post a message or open a PR.</div>}
+      <div style={{ marginTop: 44 }}>
+        <Band label="Provenance" count={events.length} note="the live event log, polled every 2s" />
+        <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+          {events.length === 0 && (
+            <div style={{ fontSize: 12, color: 'var(--ink-faint)' }}>Nothing yet — post a message or open a PR.</div>
+          )}
           {events
             .slice()
             .reverse()
             .map((e) => (
               <div key={e.seq} className="feed-line">
-                <span className="ts">#{e.seq}</span> <span className="src">[{e.source}]</span> <strong>{e.type}</strong>{' '}
-                {e.actor_id && <span style={{ color: 'var(--text-muted)' }}>by {e.actor_id}</span>} — {summarize(e)}
+                <span className="ts">#{e.seq}</span> <span className="src">{e.source}</span>{' '}
+                <span style={{ color: 'var(--ink)' }}>{e.type}</span>
+                {e.actor_id && <span style={{ color: 'var(--ink-mute)' }}> by {e.actor_id}</span>} — {summarize(e)}
               </div>
             ))}
         </div>
