@@ -37,10 +37,13 @@ export const FORBIDDEN_OWNERS = ['razorpay'] as const
  * would defeat the guard entirely. Reaching it still requires everything else:
  * `GITHUB_MODE=real`, `RELAY_AGENT_AUTONOMY=pr`, a non-default branch, and
  * `RELAY_ALLOW_REAL_REPO` naming this exact repo, so no default configuration
- * and no stray click can push here. PRs land as **drafts** (see
- * `openAsDraft`) — an agent-authored change to production config
- * infrastructure should not be requesting review from the org the moment it
- * appears.
+ * and no stray click can push here.
+ *
+ * And it is capped at `branch` autonomy by `resolveAutonomy`: agents may push a
+ * `relay/*` branch here, but Relay will not open a pull request against
+ * production config infrastructure on its own. `openAsDraft` remains for the day
+ * that cap is deliberately lifted. A default branch is never a push target at
+ * any level.
  */
 export const OPT_IN_REAL_REPOS = ['razorpay/dcs'] as const
 
@@ -227,15 +230,47 @@ export function assertPushableBranch(branch: string, opts: { defaultBranch?: str
  * - `local`     real mode without the flag: spawn, work, commit locally, then
  *               stop and report what it *would* have pushed.
  */
-export type Autonomy = 'simulated' | 'local' | 'pr'
+/**
+ * `simulated` — nothing leaves the machine.
+ * `local`     — commits to a branch in the clone; no push.
+ * `branch`    — pushes the branch; **does not open a pull request.**
+ * `pr`        — pushes and opens a pull request.
+ *
+ * `branch` exists because "push the work, don't file anything against the repo"
+ * is a real position that previously had no way to be expressed: `local` never
+ * shares the work and `pr` files a PR. It is also the hard ceiling for an
+ * opted-in real repo.
+ */
+export type Autonomy = 'simulated' | 'local' | 'branch' | 'pr'
 
-export function resolveAutonomy(input: { githubMode: 'sim' | 'real'; autonomy: string | undefined }): Autonomy {
+export function resolveAutonomy(input: {
+  githubMode: 'sim' | 'real'
+  autonomy: string | undefined
+  repo?: string
+}): Autonomy {
   if (input.githubMode !== 'real') return 'simulated'
-  return input.autonomy === 'pr' ? 'pr' : 'local'
+  const asked: Autonomy =
+    input.autonomy === 'pr' ? 'pr' : input.autonomy === 'branch' ? 'branch' : 'local'
+  // An opted-in real repo is capped at `branch` no matter what was asked: agents
+  // may push work there, but Relay does not open a pull request against
+  // production config infrastructure on its own.
+  if (
+    asked === 'pr' &&
+    input.repo &&
+    OPT_IN_REAL_REPOS.includes(normalizeRepo(input.repo).toLowerCase() as (typeof OPT_IN_REAL_REPOS)[number])
+  ) {
+    return 'branch'
+  }
+  return asked
 }
 
-/** True only for the one autonomy level whose adapters talk to real GitHub. */
+/** Pushing a branch is allowed from `branch` upwards. */
 export function canReachGitHub(autonomy: Autonomy): boolean {
+  return autonomy === 'branch' || autonomy === 'pr'
+}
+
+/** Filing a pull request requires `pr` specifically. */
+export function canOpenPr(autonomy: Autonomy): boolean {
   return autonomy === 'pr'
 }
 

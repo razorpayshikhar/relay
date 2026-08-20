@@ -18,8 +18,12 @@ import {
   canReachGitHub,
   computeBranch,
   resolveAutonomy,
+  resolveReasoning,
   type Autonomy,
+  type ResolvedRunMode,
+  type RunReasoning,
 } from './guards'
+import { buildTaskCapsule } from './capsule'
 import { buildAgentRunPrompt, AGENT_RUN_SYSTEM_PROMPT } from './prompt'
 
 /**
@@ -60,6 +64,14 @@ export interface StartAgentRunInput {
   agent: AgentIdentity
   /** Human who clicked Run — recorded so the audit trail names them. */
   requestedBy: string
+  /**
+   * This run's resolved mode, from `resolveRunMode()` in `./guards`. Optional:
+   * omitted means "whatever the server env allows", which is the pre-existing
+   * behaviour. It can only ever be *narrower* than the environment — the route
+   * refuses an escalation before calling here — so passing it can never widen
+   * what a run is permitted to do.
+   */
+  mode?: ResolvedRunMode
 }
 
 export interface StartedAgentRun {
@@ -69,6 +81,8 @@ export interface StartedAgentRun {
   baseBranch: string
   cwd: string
   autonomy: Autonomy
+  /** `simulated` | `simulated, real reasoning` | `real`, for the UI. */
+  reasoning: RunReasoning
   /** Resolves when the background session finishes. Tests await it; the HTTP
    * route deliberately does not (a session runs for minutes). */
   done: Promise<void>
@@ -107,7 +121,13 @@ export class AgentRunError extends Error {
  */
 export async function startAgentRun(deps: AgentRunDeps, input: StartAgentRunInput): Promise<StartedAgentRun> {
   const { config } = deps
-  const autonomy = resolveAutonomy({ githubMode: config.modes.github, autonomy: config.agentRun.autonomy })
+  // The *effective* mode of this run, which a per-run opt-down can narrow but
+  // never widen. Everything downstream — the ports, the ingest-repo guard, the
+  // label on the run — keys off this rather than off the process's env, so a
+  // simulated run inside a real-mode server is simulated all the way down.
+  const githubMode = input.mode?.githubMode ?? config.modes.github
+  const autonomy = input.mode?.autonomy ?? resolveAutonomy({ githubMode, autonomy: config.agentRun.autonomy })
+  const reasoning = input.mode?.reasoning ?? resolveReasoning({ githubMode, llmMode: config.modes.llm })
   const cwd = config.agentRun.sandboxDir
   const sandboxRepo = config.agentRun.sandboxRepo
 
@@ -119,7 +139,7 @@ export async function startAgentRun(deps: AgentRunDeps, input: StartAgentRunInpu
   assertSandboxRepo({
     target: origin,
     sandboxRepo,
-    ingestRepo: config.modes.github === 'real' ? config.githubRepo : undefined,
+    ingestRepo: githubMode === 'real' ? config.githubRepo : undefined,
   })
 
   // Guard 2, first pass: the branch is computed here, never supplied.
@@ -140,7 +160,13 @@ export async function startAgentRun(deps: AgentRunDeps, input: StartAgentRunInpu
       workItemId: input.item.id,
       agentId: input.agent.id,
       autonomy,
-      mode: config.modes.github,
+      mode: githubMode,
+      // Recorded on the event, not read from config at display time: a run is
+      // labelled by what was true when it ran, and a replay says the same
+      // thing on a server whose env has since changed.
+      llmMode: config.modes.llm,
+      reasoning,
+      optedDown: input.mode?.optedDown ?? false,
       repo: sandboxRepo,
       branch,
       baseBranch,
@@ -158,6 +184,7 @@ export async function startAgentRun(deps: AgentRunDeps, input: StartAgentRunInpu
     item: input.item,
     agent: input.agent,
     autonomy,
+    githubMode,
     repo: sandboxRepo,
     branch,
     baseBranch,
@@ -171,7 +198,7 @@ export async function startAgentRun(deps: AgentRunDeps, input: StartAgentRunInpu
   // process.
   done.catch((err) => config.logger?.error?.({ err, runId }, 'agent run supervisor failed'))
 
-  return { runId, repo: sandboxRepo, branch, baseBranch, cwd, autonomy, done }
+  return { runId, repo: sandboxRepo, branch, baseBranch, cwd, autonomy, reasoning, done }
 }
 
 interface ExecuteCtx {
@@ -179,6 +206,8 @@ interface ExecuteCtx {
   item: AgentRunItem
   agent: AgentIdentity
   autonomy: Autonomy
+  /** This run's effective GitHub mode — see `startAgentRun`. */
+  githubMode: 'sim' | 'real'
   repo: string
   branch: string
   baseBranch: string
@@ -219,8 +248,13 @@ async function execute(deps: AgentRunDeps, ctx: ExecuteCtx): Promise<void> {
     // Cancelled between admission and spawn — don't start a session we're about
     // to kill.
     if (ctx.controller.signal.aborted) throw new AgentRunError('cancelled before the session started', 'session')
+    // A real session reads this itself through `get_work_item`; a simulated one
+    // has no tools, so the runner hands it the same picture and the planner
+    // reasons over the ticket's real situation instead of just its title.
+    const capsule = await buildTaskCapsule(db, ctx.item.id)
     const result = await deps.coding.run({
       cwd: ctx.cwd,
+      repo: ctx.repo,
       prompt: buildAgentRunPrompt({
         item: ctx.item,
         repo: ctx.repo,
@@ -236,7 +270,12 @@ async function execute(deps: AgentRunDeps, ctx: ExecuteCtx): Promise<void> {
         DATABASE_URL: config.databaseUrl,
       },
       model: config.agentRun.model,
-      task: { identifier: ctx.item.identifier, title: ctx.item.title, description: ctx.item.description ?? undefined },
+      task: {
+        identifier: ctx.item.identifier,
+        title: ctx.item.title,
+        description: ctx.item.description ?? undefined,
+        capsule,
+      },
       timeoutMs: config.agentRun.timeoutMs,
       maxBudgetUsd: config.agentRun.maxBudgetUsd,
       signal: ctx.controller.signal,
@@ -259,7 +298,7 @@ async function execute(deps: AgentRunDeps, ctx: ExecuteCtx): Promise<void> {
     assertSandboxRepo({
       target: originNow,
       sandboxRepo: config.agentRun.sandboxRepo,
-      ingestRepo: config.modes.github === 'real' ? config.githubRepo : undefined,
+      ingestRepo: ctx.githubMode === 'real' ? config.githubRepo : undefined,
     })
     assertPushableBranch(ctx.branch, { defaultBranch: await deps.git.defaultBranch(ctx.cwd) })
 
@@ -304,6 +343,25 @@ async function execute(deps: AgentRunDeps, ctx: ExecuteCtx): Promise<void> {
       actorId: ctx.agent.name,
       payload: { id: ctx.runId, workItemId: ctx.item.id, repo: ctx.repo, branch: ctx.branch, sha: commit.sha },
     })
+
+    // `branch` autonomy shares the work and stops there. Pushing a branch is a
+    // reversible act; filing a pull request against someone else's repo is a
+    // notification to a team and a request for their time, so it needs its own
+    // level rather than riding along with the push.
+    // Only the `branch` level stops here. A simulated run still "opens" a PR in
+    // sim_state — that is the demo loop and it touches nothing real — so gating
+    // on !canOpenPr() would have silently broken it.
+    if (ctx.autonomy === 'branch') {
+      await narrate(deps, ctx, {
+        kind: 'progress',
+        note:
+          `Pushed ${ctx.branch} to ${ctx.repo} (${commit.files.length} file(s), ${commit.sha.slice(0, 8)}). ` +
+          `No pull request opened — autonomy is "${ctx.autonomy}". Open one yourself, or set ` +
+          `RELAY_AGENT_AUTONOMY=pr for a repo that allows it.`,
+        pct: 100,
+      })
+      return
+    }
 
     stage = 'pr'
     const pr = await deps.pullRequests.createPR(ctx.repo, {
