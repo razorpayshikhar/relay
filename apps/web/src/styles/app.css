@@ -585,12 +585,26 @@ select.input {
 
 /* ---------------------------------------------------------------- board ---- */
 
+/* Columns get a real minimum and the board scrolls sideways, rather than
+   dividing the viewport N ways — at eight workflow states a `1fr` split left
+   ~100px per column, which wrapped card titles one word per line and clipped
+   the count numerals. */
 .board-col {
   padding: 0 22px;
   min-width: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+}
+.board-scroll {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(268px, 1fr);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
 }
 .board-col + .board-col {
   border-left: 1px solid var(--rule);
@@ -601,6 +615,20 @@ select.input {
   justify-content: space-between;
   gap: 10px;
   padding: 24px 0 16px;
+}
+/* The state name may be two words ("In Progress"); keep it on one line and let
+   the count keep its own space so neither is clipped. */
+.board-col-head .state {
+  font-size: 10.5px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--ink-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.board-col-head .num {
+  flex: 0 0 auto;
 }
 .board-drop {
   flex: 1;

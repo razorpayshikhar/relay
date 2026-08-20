@@ -8,17 +8,44 @@ import { useStore } from '../lib/store'
 import type { WorkItem } from '../lib/types'
 import { sortOrderNum } from '../lib/types'
 import { EmptyState, Micro, ScreenSkeleton } from '../components/primitives'
+import { PropertyMenu } from '../components/PropertyMenu'
+import { getStorageItem, setStorageItem } from '../lib/safeStorage'
 
 /**
- * Board — columns per workflow state, drag-and-drop to change status.
+ * Board — a column per workflow state, drag-and-drop to change status.
  *
- * Atelier's board has no cards: each column is a vertical band separated by a
- * hairline, headed by a tracked uppercase state name and a serif count, with
- * items stacked as hairline-topped rows. Drop sends the drop point's
- * *neighbour* sort_orders; the server computes the fractional value via
- * `orderBetween()` (packages/core/src/ordering.ts), reused rather than
- * reimplemented client-side.
+ * Each column is a vertical band separated by a hairline, headed by a tracked
+ * uppercase state name and a serif count, with items stacked as hairline-topped
+ * rows. Drop sends the drop point's *neighbour* sort_orders; the server
+ * computes the fractional value via `orderBetween()`
+ * (packages/core/src/ordering.ts), reused rather than reimplemented here.
+ *
+ * Columns are configurable: any workflow state can be shown or hidden, and the
+ * choice persists per team. Because a board's columns *are* its statuses, the
+ * Columns control is also how you filter by status; Filter narrows the cards
+ * within whatever columns are showing (owner, priority, blocked).
  */
+
+/** Hidden-column state is stored per team, so switching teams doesn't carry a
+ * hidden set over to states that don't exist there. */
+function hiddenKey(teamKey: string): string {
+  return `relay:board:hidden:${teamKey}`
+}
+
+function readHidden(teamKey: string): Set<string> {
+  if (!teamKey) return new Set()
+  const raw = getStorageItem(hiddenKey(teamKey))
+  if (!raw) return new Set()
+  try {
+    const parsed = JSON.parse(raw)
+    return new Set(Array.isArray(parsed) ? (parsed as string[]) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+type OwnerFilter = 'all' | 'unassigned' | 'agents' | string
+type PriorityFilter = 'all' | '1' | '2' | '3' | '4'
 export function Board({ team }: { team?: string }) {
   const { data: boot } = useBootstrap()
   const { openCreateDialog } = useStore()
@@ -27,6 +54,10 @@ export function Board({ team }: { team?: string }) {
   const [firstLoad, setFirstLoad] = useState(true)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragOverState, setDragOverState] = useState<string | null>(null)
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const [owner, setOwner] = useState<OwnerFilter>('all')
+  const [priority, setPriority] = useState<PriorityFilter>('all')
+  const [blockedOnly, setBlockedOnly] = useState(false)
 
   useEffect(() => {
     if (team) setTeamKey(team)
@@ -48,12 +79,43 @@ export function Board({ team }: { team?: string }) {
   }, [teamKey])
   useLiveRefresh(['work_item'], load)
 
+  // Reload the hidden set whenever the team changes.
+  useEffect(() => setHidden(readHidden(teamKey)), [teamKey])
+
   const teamObj = boot.teams.find((t) => t.key === teamKey)
-  const states = boot.states.filter((s) => s.team_id === teamObj?.id).sort((a, b) => a.position - b.position)
+  const allStates = boot.states.filter((s) => s.team_id === teamObj?.id).sort((a, b) => a.position - b.position)
+  const states = allStates.filter((s) => !hidden.has(s.id))
+
+  function toggleState(stateId: string) {
+    setHidden((prev) => {
+      const next = new Set(prev)
+      if (next.has(stateId)) next.delete(stateId)
+      else next.add(stateId)
+      setStorageItem(hiddenKey(teamKey), JSON.stringify([...next]))
+      return next
+    })
+  }
+
+  function showAllStates() {
+    setHidden(new Set())
+    setStorageItem(hiddenKey(teamKey), '[]')
+  }
+
+  /** Card-level filters. Status is not among them by design — on a board that
+   * is what the columns express. */
+  const visible = items.filter((it) => {
+    if (blockedOnly && !it.blocked) return false
+    if (priority !== 'all' && String(it.priority ?? '') !== priority) return false
+    if (owner === 'unassigned') return !it.assignee_user_id && !it.delegate_agent_id
+    if (owner === 'agents') return Boolean(it.delegate_agent_id)
+    if (owner !== 'all') return it.assignee_user_id === owner
+    return true
+  })
+  const filterCount = (owner !== 'all' ? 1 : 0) + (priority !== 'all' ? 1 : 0) + (blockedOnly ? 1 : 0)
 
   const byState = new Map<string, WorkItem[]>()
   for (const s of states) byState.set(s.id, [])
-  for (const it of items) {
+  for (const it of visible) {
     if (byState.has(it.state_id)) byState.get(it.state_id)!.push(it)
   }
   for (const list of byState.values()) list.sort((a, b) => sortOrderNum(a) - sortOrderNum(b))
@@ -71,7 +133,7 @@ export function Board({ team }: { team?: string }) {
       afterSortOrder: after ? sortOrderNum(after) : null,
     }
     if (item.state_id !== stateId) {
-      const s = states.find((x) => x.id === stateId)
+      const s = allStates.find((x) => x.id === stateId)
       body.stateId = stateId
       body.category = s?.category
     }
@@ -110,7 +172,8 @@ export function Board({ team }: { team?: string }) {
             Board
           </h1>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           {boot.teams.map((t) => (
             <button
               key={t.id}
@@ -132,28 +195,90 @@ export function Board({ team }: { team?: string }) {
               {t.key}
             </button>
           ))}
-          <button className="btn-quiet" style={{ marginLeft: 10 }} onClick={() => openCreateDialog({ teamId: teamObj.id })}>
-            + New thread
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <PropertyMenu
+            align="end"
+            placeholder="Find a status…"
+            multi
+            items={allStates.map((s) => ({
+              id: s.id,
+              label: s.name,
+              meta: <span className="num">{items.filter((i) => i.state_id === s.id).length}</span>,
+            }))}
+            selectedIds={allStates.filter((s) => !hidden.has(s.id)).map((s) => s.id)}
+            onToggle={toggleState}
+            clearable={hidden.size > 0}
+            clearLabel="Show every column"
+            onClear={showAllStates}
+            trigger={
+              <button className="btn-quiet" title="Choose which statuses appear as columns">
+                Columns{hidden.size > 0 ? ` ${states.length}/${allStates.length}` : ''}
+              </button>
+            }
+          />
+
+          <PropertyMenu
+            align="end"
+            placeholder="Filter cards…"
+            items={[
+              { id: 'owner:all', label: 'Anyone' },
+              { id: 'owner:unassigned', label: 'Unassigned' },
+              { id: 'owner:agents', label: 'Delegated to an agent' },
+              ...boot.users.map((u) => ({ id: `owner:${u.id}`, label: u.name })),
+              { id: 'prio:all', label: 'Any priority' },
+              { id: 'prio:1', label: 'Urgent' },
+              { id: 'prio:2', label: 'High' },
+              { id: 'prio:3', label: 'Medium' },
+              { id: 'prio:4', label: 'Low' },
+              { id: 'blocked', label: blockedOnly ? 'Blocked only ✓' : 'Blocked only' },
+            ]}
+            selectedIds={[`owner:${owner}`, `prio:${priority}`, ...(blockedOnly ? ['blocked'] : [])]}
+            onSelect={(id) => {
+              if (id === 'blocked') return setBlockedOnly((b) => !b)
+              if (id.startsWith('owner:')) return setOwner(id.slice(6) as OwnerFilter)
+              if (id.startsWith('prio:')) return setPriority(id.slice(5) as PriorityFilter)
+            }}
+            clearable={filterCount > 0}
+            clearLabel="Clear filters"
+            onClear={() => {
+              setOwner('all')
+              setPriority('all')
+              setBlockedOnly(false)
+            }}
+            trigger={
+              <button className="btn-quiet" title="Narrow the cards inside these columns">
+                Filter{filterCount > 0 ? ` · ${filterCount}` : ''}
+              </button>
+            }
+          />
+
+          <button className="btn-quiet" onClick={() => openCreateDialog({ teamId: teamObj.id })}>
+            + New issue
           </button>
+          </div>
         </div>
       </div>
       <div className="rule-strong" style={{ margin: '0 56px' }} />
 
-      <div
-        style={{
-          flex: 1,
-          display: 'grid',
-          gridTemplateColumns: `repeat(${Math.max(states.length, 1)}, 1fr)`,
-          minHeight: 0,
-          margin: '0 56px',
-        }}
-      >
+      {states.length === 0 && (
+        <div className="screen" style={{ paddingTop: 0 }}>
+          <EmptyState
+            eyebrow="Board"
+            title="Every column is hidden."
+            description="Use Columns to bring a workflow state back onto the board."
+          />
+        </div>
+      )}
+
+      <div className="board-scroll" style={{ margin: '0 56px' }}>
         {states.map((s) => {
           const colItems = byState.get(s.id) ?? []
           return (
             <div key={s.id} className="board-col">
               <div className="board-col-head">
-                <span style={{ fontSize: 10.5, letterSpacing: '0.13em', textTransform: 'uppercase', color: 'var(--ink-mute)' }}>
+                <span className="state" title={s.name}>
                   {s.name}
                 </span>
                 <span className="num" style={{ fontSize: 22, color: 'var(--ink-faint)' }}>
