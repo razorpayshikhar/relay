@@ -9,7 +9,6 @@ import { Markdown } from '../components/Markdown'
 import { DiffView } from '../components/DiffView'
 import { timeAgo, useBootstrap } from '../lib/bootstrap'
 import {
-  actionOutcome,
   actionsFor,
   countWord,
   describeDecision,
@@ -26,6 +25,15 @@ import {
   type FileSummary,
   type PatchedFile,
 } from '../lib/attention'
+import { actionOutcome } from '../lib/attention'
+import { DestinationLine } from '../components/PrReadiness'
+import {
+  decisionLabel,
+  mergeableLabel,
+  reviewActionToast,
+  type PrCardStatus,
+  type ReviewActionResponse,
+} from '../lib/prReadiness'
 
 export { countWord } from '../lib/attention'
 
@@ -79,6 +87,63 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 
 function withPatch(f: FileSummary | PatchedFile): f is PatchedFile {
   return 'patch' in f && typeof (f as PatchedFile).patch === 'string'
+}
+
+/** `GET /api/inbox` attaches `prStatus` to review decisions. Extended here
+ * rather than in `lib/attention.ts` so the two concerns stay separable. */
+type InboxItem = AttentionItem & { prStatus?: PrCardStatus | null }
+
+/**
+ * The pull request behind a review decision, and where this decision is going.
+ *
+ * These two facts were the whole of the complaint: the card offered Approve
+ * without saying what it would do, and in sim mode what it did was write to
+ * `sim_state` while the toast claimed the review landed on the pull request. The
+ * readiness line is stated *before* the buttons, and the destination sits with
+ * them, so nobody has to click to find out.
+ */
+function PrStatusLine({ status }: { status: PrCardStatus }) {
+  const facts = [
+    `${status.unresolved} of ${status.total} units open`,
+    `review ${decisionLabel(status.reviewDecision)}`,
+    mergeableLabel(
+      status.source
+        ? {
+            repo: status.repo,
+            number: status.number,
+            title: status.title,
+            url: status.url,
+            state: 'open',
+            draft: false,
+            mergeable: status.mergeable,
+            mergeableState: status.mergeableState,
+            reviewDecision: status.reviewDecision ?? 'review_required',
+            reviewCount: status.reviewCount ?? 0,
+            source: status.source,
+          }
+        : null,
+    ),
+  ]
+  return (
+    <div style={{ marginBottom: 12, maxWidth: '68ch' }}>
+      <div
+        style={{
+          fontSize: 12.5,
+          lineHeight: 1.6,
+          color: status.ready ? 'var(--good)' : status.unresolved > 0 ? 'var(--flag)' : 'var(--ink-2)',
+        }}
+      >
+        {status.readiness}
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--ink-faint)', marginTop: 4 }}>
+        {facts.join(' · ')}
+        {status.reviewNote ? ` · ${status.reviewNote}` : ''}
+      </div>
+      <div style={{ marginTop: 4 }}>
+        <DestinationLine destination={status.destination} prefix="Your decision goes:" />
+      </div>
+    </div>
+  )
 }
 
 /**
@@ -425,7 +490,7 @@ function Evidence({ item, agentName }: { item: AttentionItem; agentName: string 
 export function Inbox() {
   const { data: boot } = useBootstrap()
   const { pushToast } = useStore()
-  const [items, setItems] = useState<AttentionItem[]>([])
+  const [items, setItems] = useState<InboxItem[]>([])
   const [firstLoad, setFirstLoad] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -434,7 +499,7 @@ export function Inbox() {
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   const load = () => {
-    apiGet<{ items: AttentionItem[] }>('/api/inbox')
+    apiGet<{ items: InboxItem[] }>('/api/inbox')
       .then((r) => setItems(r.items ?? []))
       .finally(() => setFirstLoad(false))
   }
@@ -462,7 +527,7 @@ export function Inbox() {
     else if (!items.some((i) => i.id === focusId)) setFocusId(items[0].id)
   }, [items, focusId])
 
-  async function act(item: AttentionItem, which: 'primary' | 'secondary') {
+  async function act(item: InboxItem, which: 'primary' | 'secondary') {
     // Working a queue means the next decision should be under the cursor when
     // this one leaves it — not a jump back to the top.
     if (item.id === focusId) {
@@ -471,11 +536,17 @@ export function Inbox() {
     }
     setBusy(item.id)
     try {
-      await handlers(item)[which]()
+      const result = await handlers(item)[which]()
       // Without this the only feedback is the card disappearing, which reads as
-      // "nothing happened" — and for a review unit something real did happen
-      // downstream (a GitHub review went out through the pipeline).
-      pushToast(actionOutcome(item.kind, which))
+      // "nothing happened". For a review unit the server answers with where the
+      // review actually went and what is left on the pull request — including,
+      // when this was the last unit, that it is now ready to merge. That
+      // sentence is the one the user went looking for and could not find.
+      pushToast(
+        item.kind === 'review_unit'
+          ? reviewActionToast(result as ReviewActionResponse, which === 'primary' ? 'approve' : 'request_changes')
+          : actionOutcome(item.kind, which),
+      )
       load()
     } catch (err) {
       pushToast(`Couldn't record that: ${err instanceof Error ? err.message : String(err)}`)
@@ -654,6 +725,8 @@ export function Inbox() {
                     </span>
                   </div>
                 )}
+
+                {item.prStatus && <PrStatusLine status={item.prStatus} />}
 
                 <Evidence item={item} agentName={agentName} />
 

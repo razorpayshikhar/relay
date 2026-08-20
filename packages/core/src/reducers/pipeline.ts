@@ -133,6 +133,29 @@ registerReducer('pipeline.review.submitted', async (tx, event): Promise<Touched[
   return touched
 })
 
+/** Where the F3 analysis comment went. Same shape and same reasoning as
+ * `pipeline.review.submitted`: `mode` is carried, not inferred. */
+registerReducer('pipeline.comment.posted', async (tx, event): Promise<Touched[]> => {
+  const p = event.payload as {
+    repo: string
+    number: number
+    marker: string
+    url: string | null
+    workItemId: string | null
+    mode: 'sim' | 'real'
+  }
+  if (!p.workItemId) return []
+  await tx.execute(sql`
+    insert into activities (id, work_item_id, event_id, kind, actor_type, actor_id, body, created_at)
+    values (${event.id}, ${p.workItemId}, ${event.id}, 'analysis_posted', ${event.actorType},
+      ${event.actorId ?? 'pipeline'},
+      ${JSON.stringify({ repo: p.repo, number: p.number, marker: p.marker, url: p.url, mode: p.mode })}::jsonb,
+      ${event.createdAt})
+    on conflict (id) do nothing
+  `)
+  return [{ kind: 'work_item', id: p.workItemId }]
+})
+
 /**
  * A merge Relay performed. The ticket does **not** move here — the
  * `github.pr.merged` event the ingester emits owns that transition, and

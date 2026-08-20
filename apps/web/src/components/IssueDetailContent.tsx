@@ -8,7 +8,9 @@ import { useStore } from '../lib/store'
 import { Markdown } from './Markdown'
 import { PropertiesRail } from './PropertiesRail'
 import { ActivityFeed } from './ActivityFeed'
+import { PrReadinessBlock } from './PrReadiness'
 import { Band, Micro, Rule, ScreenSkeleton } from './primitives'
+import { reviewActionToast, type ReviewActionResponse } from '../lib/prReadiness'
 
 /**
  * The issue detail. Shared by the full-page route (routes/IssueDetail.tsx) and the
@@ -65,15 +67,12 @@ export function IssueDetailContent({ identifier, headerExtra }: { identifier: st
   async function reviewUnitAction(id: string, verdict: 'approve' | 'request-changes') {
     setRuBusy(id)
     try {
-      await apiPost(`/api/review-units/${id}/${verdict}`)
-      // The only feedback used to be the buttons vanishing, which read as
-      // "nothing happened" — the decision does real work downstream (it submits
-      // a GitHub review through the pipeline), so say so.
-      pushToast(
-        verdict === 'approve'
-          ? 'Cleared — review submitted on the pull request.'
-          : 'Sent back — changes requested on the pull request.',
-      )
+      const out = await apiPost<ReviewActionResponse>(`/api/review-units/${id}/${verdict}`)
+      // The feedback used to be a fixed sentence claiming the review landed "on
+      // the pull request" — which in sim mode was simply untrue: it went to
+      // `sim_state`. The server now answers with where the review actually went
+      // and whether that was the last unit, and both are said verbatim.
+      pushToast(reviewActionToast(out, verdict === 'approve' ? 'approve' : 'request_changes'))
       reload()
     } catch (err) {
       pushToast(`Couldn't record that: ${err instanceof Error ? err.message : String(err)}`)
@@ -228,6 +227,11 @@ export function IssueDetailContent({ identifier, headerExtra }: { identifier: st
             </div>
           )
         })}
+
+        {/* The pull request the review units belong to, and what it is waiting
+            for. Sits directly under them because the question it answers —
+            "I approved it, what happens now" — is the one those buttons raise. */}
+        <PrReadinessBlock identifier={item.identifier} />
 
         <div style={{ margin: '44px 0 16px' }}>
           <Band label="Provenance" note="every write, derived from events" />

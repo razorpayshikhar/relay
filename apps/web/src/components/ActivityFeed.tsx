@@ -30,6 +30,18 @@ const ACTIVITY_LABEL: Record<string, (body: any) => string> = {
   commented: () => 'comment.added',
   pr_opened: (b) => `pr.opened · ${b.repo}#${b.number}`,
   pr_merged: () => 'pr.merged',
+  // Where the write actually went. `mode` is recorded on the event, so a
+  // simulated review stays labelled as one forever — never dressed up as a
+  // review that landed on the pull request.
+  review_submitted: (b) =>
+    `review.${b.verdict === 'request_changes' ? 'changes_requested' : 'approved'} · ${b.unitName} · ${
+      b.mode === 'real' ? `submitted on ${b.repo}#${b.number}` : 'recorded in the simulator — not sent to GitHub'
+    }`,
+  analysis_posted: (b) =>
+    `analysis.posted · ${
+      b.mode === 'real' ? `on ${b.repo}#${b.number}` : 'in the simulator — not sent to GitHub'
+    }`,
+  merge_submitted: (b) => `pr.merge_requested · ${b.repo}#${b.number} · ${b.method}`,
   review_unit: (b) =>
     `review_unit.decomposed → ${b.name} · ${b.verdict}${b.driftWarnings?.length ? ` · drift: ${b.driftWarnings.join('; ')}` : ''}`,
   pipeline_failed: (b) => `pipeline.failed · ${b.kind} · ${b.reason}`,

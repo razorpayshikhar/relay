@@ -76,6 +76,8 @@ export interface PrReadiness {
   live: PRStatus | null
   liveError: string | null
   reviewNote: string | null
+  /** Where the F3 analysis comment went, if one was posted. */
+  analysis: (ReturnType<typeof reviewDestination> & { at: string }) | null
   readiness: string
   ready: boolean
   merge: { available: boolean; refusals: MergeRefusal[]; method: 'squash' }
@@ -144,6 +146,34 @@ export async function loadReviewDestinations(
     out.set(unitId, { ...base, reviewUnitId: unitId, verdict, at: String(r.created_at) })
   }
   return out
+}
+
+/** Where the F3 analysis comment went, most recent first. Same reasoning as
+ * `loadReviewDestinations`: a historical fact, so it is read from the log rather
+ * than recomputed from the current mode. */
+export async function loadAnalysisDestination(
+  db: Db,
+  repo: string,
+  number: number,
+): Promise<(ReturnType<typeof reviewDestination> & { at: string }) | null> {
+  const rows = await db.execute(sql`
+    select payload, created_at from events
+    where type = 'pipeline.comment.posted'
+      and payload->>'repo' = ${repo} and payload->>'number' = ${String(number)}
+    order by seq desc limit 1
+  `)
+  const r = rows.rows[0] as { payload: Record<string, unknown>; created_at: string | Date } | undefined
+  if (!r) return null
+  const mode: GithubMode = r.payload?.mode === 'real' ? 'real' : 'sim'
+  return {
+    ...reviewDestination({
+      githubMode: mode,
+      repo,
+      number,
+      url: typeof r.payload?.url === 'string' ? r.payload.url : null,
+    }),
+    at: String(r.created_at),
+  }
 }
 
 /**
@@ -282,6 +312,7 @@ export async function loadPrReadiness(deps: ReadinessDeps, pr: PrRowShape, opts:
   const destinations = await loadReviewDestinations(deps.db, rawUnits.map((u) => u.id))
   const units: UnitShape[] = rawUnits.map((u) => ({ ...u, destination: destinations.get(u.id) ?? null }))
   const tally = tallyUnits(rawUnits)
+  const analysis = await loadAnalysisDestination(deps.db, pr.repo, pr.number)
 
   const { status: live, error: liveError } = await fetchLiveStatus(deps.github, pr.repo, pr.number, opts)
   // The live read wins on state when it succeeded: `prs.state` is only as fresh
@@ -307,6 +338,7 @@ export async function loadPrReadiness(deps: ReadinessDeps, pr: PrRowShape, opts:
     live,
     liveError,
     reviewNote: live ? reviewCountNote(live) : null,
+    analysis,
     readiness: readinessLine({
       tally,
       prState,
