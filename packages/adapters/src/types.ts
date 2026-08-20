@@ -8,6 +8,8 @@ import type {
   TriageOutput,
   ClarifyOutput,
   AskOutput,
+  SpecPlanOutput,
+  TaskPlanOutput,
   RelayEvent,
 } from '@relay/shared'
 
@@ -103,6 +105,42 @@ export interface LLMPort {
    * re-validating each payload, the model never writes.
    */
   ask(i: { question: string; context: unknown }): Promise<AskOutput>
+  /**
+   * One tech spec in, a proposed Epic → Story → Task tree out, with the
+   * blocking edges between nodes. **A proposal only** — the caller shows it to
+   * a human and creates nothing until they accept, so a bad decomposition never
+   * silently files forty tickets.
+   *
+   * `text` is the whole document; each returned node quotes back the passage it
+   * came from (`specExcerpt`), which is what lets the resulting ticket stand on
+   * its own for an agent that has never read the spec.
+   */
+  decomposeSpec(i: {
+    title: string
+    text: string
+    teams: { key: string; name: string }[]
+  }): Promise<SpecPlanOutput>
+  /**
+   * One ticket in, the change a coding session would make out: ordered
+   * narration steps, the files it would touch, and a proposed unified diff.
+   *
+   * This is what a **simulated** agent run narrates. Before it existed the sim
+   * coding adapter replayed a hardcoded retry/jitter script for every ticket,
+   * so clicking Run it on a Checkout 3DS bug described a webhook retry fix and
+   * named files that had nothing to do with it.
+   *
+   * `repoFiles` is the sandbox checkout's *actual* file list, so proposed paths
+   * are grounded in something that exists; an empty list means the checkout is
+   * missing and the planner must say so (`generic`) rather than invent paths.
+   * `capsule` is the same bounded, uuid-free context slice a real session would
+   * read through `get_work_item`.
+   */
+  planTaskWork(i: {
+    ticket: { identifier: string; title: string; description?: string }
+    repo: string
+    repoFiles: string[]
+    capsule?: unknown
+  }): Promise<TaskPlanOutput>
 }
 
 export interface EmbeddingsPort {

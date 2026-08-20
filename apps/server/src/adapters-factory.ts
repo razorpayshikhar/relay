@@ -79,7 +79,10 @@ export function createAgentWorkAdapters(db: Db, config: RelayConfig): AgentWorkA
     }
   }
   return {
-    coding: createSimCodingAgent(),
+    // The simulated coding agent plans through the LLM port rather than a
+    // hardcoded script, so `LLM_MODE=real` + `GITHUB_MODE=sim` gives real
+    // per-ticket reasoning with no writes to GitHub.
+    coding: createSimCodingAgent({ llm: createLLM(config), logger: config.logger }),
     git: createSimGit({ repo: config.agentRun.sandboxRepo }),
     pullRequests: createSimPullRequests(db),
   }

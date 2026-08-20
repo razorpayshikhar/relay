@@ -63,7 +63,8 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: PipelineCtx) {
     await ctx.db.execute(sql`truncate table
       events, work_items, work_item_labels, links, prs, review_units, drafts,
       agent_sessions, agent_runs, capability_events, activities, comments,
-      attention_items, standups, sim_state cascade`)
+      attention_items, standups, sim_state,
+      source_documents, spec_plans, plan_runs, plan_run_tasks cascade`)
     return { ok: true }
   })
 }

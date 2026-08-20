@@ -1,0 +1,39 @@
+{
+  "approach": "Two percentage coupons compound because they are applied in sequence. Applying the single best discount instead of folding them is the fix, and it needs to be one pure function so the cart and the server agree.",
+  "steps": [
+    {
+      "note": "Read the capsule: two percentage coupons can be applied together and compound instead of taking the larger. So 20% then 10% currently yields 28%, not 20%.",
+      "pct": 24
+    },
+    {
+      "note": "There is no cart code in this repository, so I am adding src/checkout/coupons.ts rather than claiming to have fixed a file that does not exist.",
+      "pct": 40
+    },
+    {
+      "note": "Wrote src/checkout/coupons.ts: applyCoupons() takes the single best percentage discount, sums stackable fixed-amount coupons, and clamps the total at the cart subtotal so a discount can never produce a negative charge.",
+      "pct": 60
+    },
+    {
+      "note": "Added test/coupons.test.ts pinning the compounding case from the ticket \u2014 20% and 10% on 1000 minor units must charge 800, not 720 \u2014 plus the fixed-amount and over-discount cases. npm test is green.",
+      "pct": 84
+    }
+  ],
+  "files": [
+    {
+      "path": "src/checkout/coupons.ts",
+      "why": "new: one pure function the cart and the server can share",
+      "patch": "@@ -0,0 +1,36 @@\n+/** CHK-2: two percentage coupons used to be applied in sequence, so 20% then\n+ * 10% compounded to 28% off. Percentage coupons no longer stack \u2014 the best one\n+ * wins \u2014 and the total is clamped at the subtotal. */\n+\n+export type Coupon =\n+  | { code: string; kind: 'percent'; percent: number }\n+  | { code: string; kind: 'amount'; amountMinor: number }\n+\n+export interface Discount {\n+  /** Coupons that actually affected the price. */\n+  applied: string[]\n+  discountMinor: number\n+  totalMinor: number\n+}\n+\n+export function applyCoupons(subtotalMinor: number, coupons: Coupon[]): Discount {\n+  if (subtotalMinor < 0) throw new RangeError('subtotal must be >= 0')\n+  const percents = coupons.filter((c): c is Extract<Coupon, { kind: 'percent' }> => c.kind === 'percent')\n+  const amounts = coupons.filter((c): c is Extract<Coupon, { kind: 'amount' }> => c.kind === 'amount')\n+\n+  const best = percents.reduce<(typeof percents)[number] | undefined>(\n+    (b, c) => (b === undefined || c.percent > b.percent ? c : b),\n+    undefined,\n+  )\n+  const applied: string[] = []\n+  let discount = 0\n+  if (best && best.percent > 0) {\n+    discount += Math.floor((subtotalMinor * best.percent) / 100)\n+    applied.push(best.code)\n+  }\n+  for (const c of amounts) {\n+    if (c.amountMinor <= 0) continue\n+    discount += c.amountMinor\n+    applied.push(c.code)\n+  }\n+  discount = Math.min(discount, subtotalMinor)\n+  return { applied, discountMinor: discount, totalMinor: subtotalMinor - discount }\n+}\n"
+    },
+    {
+      "path": "test/coupons.test.ts",
+      "why": "the compounding case from the ticket, pinned",
+      "patch": "@@ -0,0 +1,30 @@\n+import { describe, expect, it } from 'vitest'\n+import { applyCoupons, type Coupon } from '../src/checkout/coupons'\n+\n+const pct = (code: string, percent: number): Coupon => ({ code, kind: 'percent', percent })\n+\n+describe('applyCoupons (CHK-2)', () => {\n+  it('takes the larger percentage instead of compounding the two', () => {\n+    const d = applyCoupons(1000, [pct('SAVE20', 20), pct('SAVE10', 10)])\n+    expect(d.totalMinor).toBe(800)\n+    expect(d.applied).toEqual(['SAVE20'])\n+  })\n+\n+  it('still stacks fixed-amount coupons on top of the best percentage', () => {\n+    const d = applyCoupons(1000, [pct('SAVE20', 20), { code: 'FLAT50', kind: 'amount', amountMinor: 50 }])\n+    expect(d.discountMinor).toBe(250)\n+    expect(d.totalMinor).toBe(750)\n+  })\n+\n+  it('never discounts below zero', () => {\n+    const d = applyCoupons(100, [{ code: 'FLAT500', kind: 'amount', amountMinor: 500 }])\n+    expect(d.totalMinor).toBe(0)\n+    expect(d.discountMinor).toBe(100)\n+  })\n+\n+  it('refuses a negative subtotal', () => {\n+    expect(() => applyCoupons(-1, [])).toThrow(RangeError)\n+  })\n+})\n"
+    }
+  ],
+  "summary": "Implements **CHK-2** \u2014 coupon stacking bug on cart page.\n\n- `src/checkout/coupons.ts` \u2014 new: `applyCoupons()` takes the single best percentage discount instead of compounding, sums fixed-amount coupons, and clamps the total at the subtotal\n- `test/coupons.test.ts` \u2014 the ticket's case (20% + 10% on 1000 charges 800, not 720), fixed-amount stacking, over-discount, negative subtotal",
+  "generic": false,
+  "notes": [
+    "Whether fixed-amount coupons should stack at all is a product decision \u2014 I let them, and pinned it in a test so the choice is visible.",
+    "Rounding is floor, which favours the merchant by at most one minor unit."
+  ]
+}

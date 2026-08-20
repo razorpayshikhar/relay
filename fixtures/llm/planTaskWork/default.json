@@ -1,0 +1,21 @@
+{
+  "approach": "",
+  "steps": [
+    {
+      "note": "Read the ticket, then listed the sandbox checkout looking for something this work plausibly belongs to.",
+      "pct": 10
+    },
+    {
+      "note": "Nothing in this repository plainly relates to it, and sim mode has no authored plan for this ticket, so I have no grounded work to narrate.",
+      "pct": 16
+    }
+  ],
+  "files": [],
+  "summary": "",
+  "generic": true,
+  "notes": [
+    "This is the generic fallback plan: LLM_MODE=sim answers from fixtures in fixtures/llm/planTaskWork/, keyed by ticket, and there is no fixture for this one.",
+    "Start the server with LLM_MODE=real for genuine per-ticket reasoning. GITHUB_MODE can stay sim \u2014 a real model will plan the work and nothing will be written to GitHub.",
+    "Or author fixtures/llm/planTaskWork/<team-n>-<title-slug>.json for this ticket."
+  ]
+}

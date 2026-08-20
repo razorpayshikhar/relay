@@ -16,6 +16,8 @@ export type Callsite =
   | 'triageIncident'
   | 'clarify'
   | 'ask'
+  | 'decomposeSpec'
+  | 'planTaskWork'
 
 /** Strips volatile fields (ids/seq/timestamps) before hashing so fixture keys
  * survive reseeds — canonicalization per spec §6. */
@@ -142,6 +144,50 @@ export const TEMPLATES: Record<Callsite, Template> = {
         'assign {"identifier","assignee"? |"delegate"?}; resolve_attention {"ref"} using an attention item\'s `ref` from the context.',
       'At most three actions, and none at all when the question is purely informational.',
       'Write labels as short sentences a human would click: "Open PAY-3", "File it for Checkout", "Raise PAY-2 to urgent".',
+    ],
+  },
+  decomposeSpec: {
+    task:
+      'Break a technical specification into one Epic, its Stories, and the Tasks under each Story, ' +
+      'and state the blocking dependencies between them. Each Task must be small enough for one engineer ' +
+      '(or one coding agent) to finish in a single pull request.',
+    shape:
+      '{"epic": {"key": string, "title": string, "summary": string, "acceptanceCriteria": string[], ' +
+      '"specExcerpt": string, "sectionTitle": string, "files": string[], "teamKey"?: string, ' +
+      '"blocks": string[], "blockedBy": string[], "stories": [{ …same fields…, "tasks": [{ …same fields…, "estimate"?: 1|2|3|5|8 }] }]}, ' +
+      '"notes": string[]}',
+    rules: [
+      'Every node needs a `key`: a short kebab-case slug, unique across the whole plan (e.g. "migrate-enum", "dag-scheduler").',
+      '`blocks` and `blockedBy` contain ONLY `key` values that appear elsewhere in this same plan. Never a title, never an index.',
+      'Only state a dependency that is real — B blockedBy A means B cannot be started or tested until A exists. Most tasks are independent; say so by leaving both arrays empty.',
+      'Never create a cycle. If two things are mutually dependent, they are one task — merge them.',
+      '`specExcerpt` MUST be copied verbatim from the specification text, 1-6 sentences, and must be the passage that actually specifies this node. Do not paraphrase and do not invent. `sectionTitle` is the nearest heading above it.',
+      '`acceptanceCriteria` on a Task is 2-5 checkable statements ("`pnpm verify` passes", "a cycle in the DAG is refused with a named error"), written so someone who has never read the spec can tell when the task is done.',
+      '`files` lists likely paths, directories or areas to touch, taken from the spec when it names them. Empty array if the spec genuinely does not say.',
+      'Prefer incremental slices: 3-6 Stories, and 2-5 Tasks per Story. Do not emit a single Task that rewrites everything, and do not pad the plan with make-work.',
+      '`teamKey` MUST be one of the `key` values in the provided teams list, or omitted.',
+      'summary is one or two sentences. Titles are imperative and specific ("Add epic/story/task to the work_item_type enum"), never "Part 1".',
+      '`notes` records what you assumed and what the spec left open — the human reviewing this plan reads it before accepting.',
+    ],
+  },
+  planTaskWork: {
+    task:
+      'Plan the code change one engineering ticket needs in a specific repository, as a coding session would narrate it: ' +
+      'an ordered list of progress notes, the files it would touch, and the diff it proposes.',
+    shape:
+      '{"approach": string, "steps": [{"note": string, "pct": 1-99}], ' +
+      '"files": [{"path": string, "why": string, "patch": string, "additions"?: number, "deletions"?: number}], ' +
+      '"summary": string, "generic": boolean, "notes": string[]}',
+    rules: [
+      'Ground every path in `repoFiles`, which is the repository\'s actual file list. Prefer changing a file that exists.',
+      'You may propose a new file, but only where an existing directory in `repoFiles` makes it the obvious home for it.',
+      'If `repoFiles` is empty or nothing in it plausibly relates to this ticket, set `generic` true, keep `files` empty or minimal, and say plainly in `steps` and `notes` that you could not ground the plan in this repository. Never invent a path to look confident.',
+      'Write `steps` in the first person, past or present, the way a session narrates: 4-6 notes, ascending `pct`, the last one below 100 (Relay owns the final 100%).',
+      'The first step should state the plan; later steps should state what was changed and what was tested.',
+      'Every `patch` is a real unified-diff hunk (`@@ -a,b +c,d @@` then context/`+`/`-` lines) for that one file. Do not put more than one file in a patch.',
+      '`summary` is short markdown used as the pull-request body: one line per file, what changed and why.',
+      'Stay inside the ticket. If you touch something the ticket did not ask for, say so in the matching step — Relay flags out-of-scope changes for a human either way.',
+      '`notes` records what you assumed and what you could not verify without running the suite.',
     ],
   },
 }

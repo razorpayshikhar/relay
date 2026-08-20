@@ -204,3 +204,128 @@ export function resolveAutonomy(input: { githubMode: 'sim' | 'real'; autonomy: s
 export function canReachGitHub(autonomy: Autonomy): boolean {
   return autonomy === 'pr'
 }
+
+/* ------------------------------------------------------------------------- *
+ * What a run *was*, stated plainly.
+ *
+ * Guard 3 above answers "may this run push?". This section answers the
+ * question a person watching a demo actually asks: **was any of that real?**
+ * They are different questions, because the two ports move independently —
+ * `LLM_MODE=real` with `GITHUB_MODE=sim` is a real model planning real work
+ * with nothing written to GitHub, which is the most useful demo mode there is
+ * and was previously indistinguishable in the UI from a canned script.
+ *
+ * Three answers, and a run must carry exactly one of them:
+ *
+ *   simulated                 narration from fixtures; nothing left this machine
+ *   simulated, real reasoning LLM_MODE=real + GITHUB_MODE=sim; a real model
+ *                             planned this; still no GitHub writes
+ *   real                      a real Claude Code session, real branch, real PR
+ * ------------------------------------------------------------------------- */
+
+export type RunReasoning = 'simulated' | 'simulated_real_reasoning' | 'real'
+
+export const REASONING_LABEL: Record<RunReasoning, string> = {
+  simulated: 'simulated',
+  simulated_real_reasoning: 'simulated, real reasoning',
+  real: 'real',
+}
+
+/**
+ * Pure. Derived from the two things that were true *when the run started*, both
+ * of which are recorded on `agent.run.spawned` — so a historical run is
+ * labelled by what it actually did, not by what the server happens to be
+ * configured for now.
+ */
+export function resolveReasoning(input: { githubMode: 'sim' | 'real'; llmMode: string | undefined }): RunReasoning {
+  if (input.githubMode === 'real') return 'real'
+  return input.llmMode === 'real' ? 'simulated_real_reasoning' : 'simulated'
+}
+
+/** What the UI may ask for on a per-run basis. `simulated` is an *opt-down*. */
+export type RequestedMode = 'simulated' | 'real'
+
+export interface ModeAvailability {
+  /** The mode a click with no explicit choice gets. */
+  default: RequestedMode
+  /** Whether this server can run a real, GitHub-writing session at all. */
+  realAvailable: boolean
+  /** Exactly what to set when it cannot — no guessing in the UI. */
+  realBlockedBy: { env: string; need: string; got: string }[]
+  /** Sim is always available; stated so the UI never has to assume it. */
+  simulatedAvailable: true
+  /** How a default run would be labelled. */
+  reasoning: RunReasoning
+}
+
+/**
+ * The per-run **opt-down**, and nothing more.
+ *
+ * The floor is unchanged: reaching GitHub still needs `GITHUB_MODE=real` *and*
+ * `RELAY_AGENT_AUTONOMY=pr` in the server's environment. What this adds is the
+ * other direction — a server configured for real autonomy may still be asked
+ * for a simulated run, which is what makes a live demo safe to give on the same
+ * process that just opened a real pull request.
+ *
+ * The UI can never escalate: a requested `real` on a server that is not
+ * configured for it is *refused*, with the variables to set, rather than
+ * silently simulated. Silently simulating is the failure this whole change is
+ * about.
+ */
+export function describeModes(env: { githubMode: 'sim' | 'real'; autonomy: string | undefined; llmMode: string | undefined }): ModeAvailability {
+  const blocked: { env: string; need: string; got: string }[] = []
+  if (env.githubMode !== 'real') blocked.push({ env: 'GITHUB_MODE', need: 'real', got: env.githubMode })
+  if (env.autonomy !== 'pr') blocked.push({ env: 'RELAY_AGENT_AUTONOMY', need: 'pr', got: env.autonomy ?? '(unset)' })
+  const realAvailable = blocked.length === 0
+  return {
+    default: realAvailable ? 'real' : 'simulated',
+    realAvailable,
+    realBlockedBy: blocked,
+    simulatedAvailable: true,
+    reasoning: resolveReasoning({ githubMode: env.githubMode, llmMode: env.llmMode }),
+  }
+}
+
+export class ModeUnavailableError extends Error {
+  readonly code = 'real_unavailable'
+  constructor(readonly blockedBy: { env: string; need: string; got: string }[]) {
+    super(
+      `a real run is not available on this server — set ${blockedBy
+        .map((b) => `${b.env}=${b.need}`)
+        .join(' and ')} before starting it (currently ${blockedBy.map((b) => `${b.env}=${b.got}`).join(', ')}). ` +
+        `Relay will not silently simulate a run you asked to be real.`,
+    )
+    this.name = 'ModeUnavailableError'
+  }
+}
+
+export interface ResolvedRunMode {
+  /** The GitHub adapter set this run gets. Never wider than the server's. */
+  githubMode: 'sim' | 'real'
+  autonomy: Autonomy
+  reasoning: RunReasoning
+  /** True when the caller opted a real-capable server down to a sim run. */
+  optedDown: boolean
+}
+
+/**
+ * Resolves one run's mode from the server environment plus what the UI asked
+ * for. Throws `ModeUnavailableError` on an attempted escalation — the request
+ * is refused with instructions, never downgraded behind the caller's back.
+ */
+export function resolveRunMode(
+  env: { githubMode: 'sim' | 'real'; autonomy: string | undefined; llmMode: string | undefined },
+  requested?: RequestedMode,
+): ResolvedRunMode {
+  const modes = describeModes(env)
+  if (requested === 'real' && !modes.realAvailable) throw new ModeUnavailableError(modes.realBlockedBy)
+
+  // An opt-down forces the sim ports regardless of what the process could do.
+  const githubMode = requested === 'simulated' ? 'sim' : env.githubMode
+  return {
+    githubMode,
+    autonomy: resolveAutonomy({ githubMode, autonomy: env.autonomy }),
+    reasoning: resolveReasoning({ githubMode, llmMode: env.llmMode }),
+    optedDown: requested === 'simulated' && env.githubMode === 'real',
+  }
+}

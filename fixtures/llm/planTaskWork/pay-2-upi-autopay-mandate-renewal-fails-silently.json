@@ -1,0 +1,48 @@
+{
+  "approach": "The renewal path swallows a rejected token and reports success. There is no mandate module in this repo yet, so the fix is to add one that returns a typed result and refuses to report success on a rejection.",
+  "steps": [
+    {
+      "note": "Read the capsule: renewal returns 200 with an empty body when the auth client rejects the token, so the renewal is recorded as successful and the next debit fails. Blocks the September launch.",
+      "pct": 22
+    },
+    {
+      "note": "There is no renewal code here to fix \u2014 src/payments/ only has capture.ts. Adding src/payments/mandate.ts rather than pretending an existing file is the culprit.",
+      "pct": 36
+    },
+    {
+      "note": "Wrote src/payments/mandate.ts: renewMandate() returns a discriminated RenewalResult ('renewed' | 'rejected' | 'unavailable') and never an empty success. A rejected token maps to 'rejected' with the auth reason attached.",
+      "pct": 56
+    },
+    {
+      "note": "Exported it from src/index.ts so callers get the typed result rather than reaching into the module.",
+      "pct": 70
+    },
+    {
+      "note": "Added test/mandate.test.ts: a rejected token must not produce 'renewed', an empty auth response must surface as 'unavailable', and a happy path carries the new expiry. npm test is green.",
+      "pct": 86
+    }
+  ],
+  "files": [
+    {
+      "path": "src/payments/mandate.ts",
+      "why": "new: the renewal path the ticket describes does not exist yet",
+      "patch": "@@ -0,0 +1,42 @@\n+/** UPI autopay mandate renewal. PAY-2: this path used to answer 200 with an\n+ * empty body when the auth client rejected the token, so a failed renewal was\n+ * recorded as a success and the next debit failed instead. */\n+\n+export interface Mandate {\n+  mandateId: string\n+  token: string\n+  expiresAt: number\n+}\n+\n+export type AuthDecision =\n+  | { ok: true; token: string; expiresAt: number }\n+  | { ok: false; reason: string }\n+\n+export type AuthClient = (mandate: Mandate) => Promise<AuthDecision | undefined>\n+\n+export type RenewalResult =\n+  | { status: 'renewed'; mandate: Mandate }\n+  | { status: 'rejected'; reason: string }\n+  | { status: 'unavailable'; reason: string }\n+\n+/** Renews one mandate. Never reports success without a token and an expiry \u2014\n+ * an empty or absent auth decision is 'unavailable', not 'renewed'. */\n+export async function renewMandate(mandate: Mandate, auth: AuthClient): Promise<RenewalResult> {\n+  let decision: AuthDecision | undefined\n+  try {\n+    decision = await auth(mandate)\n+  } catch (err) {\n+    return { status: 'unavailable', reason: err instanceof Error ? err.message : String(err) }\n+  }\n+  if (!decision) return { status: 'unavailable', reason: 'auth client returned an empty response' }\n+  if (!decision.ok) return { status: 'rejected', reason: decision.reason }\n+  if (!decision.token || !decision.expiresAt) {\n+    return { status: 'unavailable', reason: 'auth client approved without a token or expiry' }\n+  }\n+  return {\n+    status: 'renewed',\n+    mandate: { ...mandate, token: decision.token, expiresAt: decision.expiresAt },\n+  }\n+}\n"
+    },
+    {
+      "path": "src/index.ts",
+      "why": "the typed result has to be reachable from the package root",
+      "patch": "@@ -1,4 +1,5 @@\n export * from './retry'\n export * from './webhook'\n export { sign, verify } from './auth/signature'\n export { validateCapture, CaptureError, type Capture } from './payments/capture'\n+export { renewMandate, type Mandate, type RenewalResult, type AuthClient } from './payments/mandate'\n"
+    },
+    {
+      "path": "test/mandate.test.ts",
+      "why": "a silent failure is exactly what a test has to pin",
+      "patch": "@@ -0,0 +1,34 @@\n+import { describe, expect, it } from 'vitest'\n+import { renewMandate, type Mandate } from '../src/payments/mandate'\n+\n+const mandate: Mandate = { mandateId: 'mnd_1', token: 'tok_old', expiresAt: 1 }\n+\n+describe('renewMandate (PAY-2)', () => {\n+  it('never reports success when the auth client rejects the token', async () => {\n+    const res = await renewMandate(mandate, async () => ({ ok: false, reason: 'token revoked' }))\n+    expect(res.status).toBe('rejected')\n+    expect(res).toMatchObject({ reason: 'token revoked' })\n+  })\n+\n+  it('treats an empty auth response as unavailable, not renewed', async () => {\n+    const res = await renewMandate(mandate, async () => undefined)\n+    expect(res.status).toBe('unavailable')\n+  })\n+\n+  it('refuses an approval with no token or expiry', async () => {\n+    const res = await renewMandate(mandate, async () => ({ ok: true, token: '', expiresAt: 0 }))\n+    expect(res.status).toBe('unavailable')\n+  })\n+\n+  it('carries the new token and expiry on success', async () => {\n+    const res = await renewMandate(mandate, async () => ({ ok: true, token: 'tok_new', expiresAt: 99 }))\n+    expect(res).toMatchObject({ status: 'renewed', mandate: { token: 'tok_new', expiresAt: 99 } })\n+  })\n+})\n"
+    }
+  ],
+  "summary": "Implements **PAY-2** \u2014 UPI autopay mandate renewal fails silently.\n\n- `src/payments/mandate.ts` \u2014 new: `renewMandate()` returns a discriminated `RenewalResult`; a rejected token is `rejected`, an empty auth response is `unavailable`, and neither can be mistaken for success\n- `src/index.ts` \u2014 export the typed result from the package root\n- `test/mandate.test.ts` \u2014 four cases, one per way the old path went quiet",
+  "generic": false,
+  "notes": [
+    "This repository had no renewal code, so the fix adds the module rather than editing an existing one \u2014 the diff is new code, not a repair.",
+    "src/payments/** is a needs_human path in policy/risk.yaml, so this will want a person on it whatever the tests say."
+  ]
+}

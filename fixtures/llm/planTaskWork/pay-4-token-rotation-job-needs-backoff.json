@@ -1,0 +1,39 @@
+{
+  "approach": "The rotation job retries a 429 immediately. src/retry.ts already has a jittered backoff and a retry predicate \u2014 the job should use them instead of growing its own loop.",
+  "steps": [
+    {
+      "note": "Read the capsule: the nightly rotation job retries immediately on 429 and rate-limits itself. src/retry.ts already exports backoffMs() and shouldRetry() with full jitter, so this is a reuse job, not a new algorithm.",
+      "pct": 26
+    },
+    {
+      "note": "There is no rotation job in this repo, so I am adding src/rotation.ts that drives the existing policy rather than duplicating the backoff maths in a second place.",
+      "pct": 42
+    },
+    {
+      "note": "Wrote src/rotation.ts: rotateTokens() walks the batch, treats 429 and 5xx as retryable, and sleeps backoffMs(policy, attempt) between attempts. The sleep is injectable so the test does not actually wait.",
+      "pct": 62
+    },
+    {
+      "note": "Added test/rotation.test.ts: a token that 429s twice then succeeds must be rotated with two non-zero sleeps, and a token that 429s forever must stop at maxAttempts rather than spinning. npm test is green.",
+      "pct": 84
+    }
+  ],
+  "files": [
+    {
+      "path": "src/rotation.ts",
+      "why": "new: the job the ticket describes, built on the existing policy",
+      "patch": "@@ -0,0 +1,40 @@\n+import { DEFAULT_RETRY, backoffMs, shouldRetry, type RetryPolicy } from './retry'\n+import type { Sleep } from './webhook'\n+\n+/** Nightly token rotation. PAY-4: this used to retry a 429 immediately and\n+ * rate-limit itself, so it now shares the jittered backoff in src/retry.ts. */\n+\n+export interface RotationResult {\n+  rotated: string[]\n+  failed: { tokenId: string; status?: number }[]\n+}\n+\n+export type Rotate = (tokenId: string) => Promise<{ status: number }>\n+\n+function isRetryable(status: number): boolean {\n+  return status === 429 || status >= 500\n+}\n+\n+export async function rotateTokens(\n+  tokenIds: string[],\n+  rotate: Rotate,\n+  policy: RetryPolicy = DEFAULT_RETRY,\n+  sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms)),\n+): Promise<RotationResult> {\n+  const result: RotationResult = { rotated: [], failed: [] }\n+  for (const tokenId of tokenIds) {\n+    let attempts = 0\n+    let last: number | undefined\n+    while (shouldRetry(policy, attempts)) {\n+      if (attempts > 0) await sleep(backoffMs(policy, attempts - 1))\n+      attempts++\n+      last = (await rotate(tokenId)).status\n+      if (last < 400) break\n+      if (!isRetryable(last)) break\n+    }\n+    if (last !== undefined && last < 400) result.rotated.push(tokenId)\n+    else result.failed.push({ tokenId, status: last })\n+  }\n+  return result\n+}\n"
+    },
+    {
+      "path": "test/rotation.test.ts",
+      "why": "the 429 path is the whole ticket",
+      "patch": "@@ -0,0 +1,30 @@\n+import { describe, expect, it } from 'vitest'\n+import { DEFAULT_RETRY } from '../src/retry'\n+import { rotateTokens } from '../src/rotation'\n+\n+describe('rotateTokens (PAY-4)', () => {\n+  it('backs off between attempts instead of retrying a 429 immediately', async () => {\n+    const slept: number[] = []\n+    let calls = 0\n+    const res = await rotateTokens(\n+      ['tok_1'],\n+      async () => ({ status: ++calls < 3 ? 429 : 200 }),\n+      DEFAULT_RETRY,\n+      async (ms) => void slept.push(ms),\n+    )\n+    expect(res.rotated).toEqual(['tok_1'])\n+    expect(slept).toHaveLength(2)\n+    expect(slept.every((ms) => ms > 0)).toBe(true)\n+  })\n+\n+  it('stops at the attempt ceiling rather than spinning on a permanent 429', async () => {\n+    let calls = 0\n+    const res = await rotateTokens(['tok_1'], async () => (calls++, { status: 429 }), DEFAULT_RETRY, async () => {})\n+    expect(calls).toBe(DEFAULT_RETRY.maxAttempts)\n+    expect(res.failed).toEqual([{ tokenId: 'tok_1', status: 429 }])\n+  })\n+})\n"
+    }
+  ],
+  "summary": "Implements **PAY-4** \u2014 token rotation job needs backoff.\n\n- `src/rotation.ts` \u2014 new: `rotateTokens()` reuses `backoffMs()`/`shouldRetry()` from `src/retry.ts` instead of growing a second backoff implementation; 429 and 5xx are retryable, everything else fails fast\n- `test/rotation.test.ts` \u2014 a 429-then-success path with two non-zero sleeps, and a permanent 429 stopping at the ceiling",
+  "generic": false,
+  "notes": [
+    "Reusing src/retry.ts rather than writing a second backoff was the main call here.",
+    "The job is sequential; if rotation volume matters it wants bounded concurrency, which is a different ticket."
+  ]
+}

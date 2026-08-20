@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import type { Db } from '@relay/db'
-import type { PRFile } from '../types'
+import type { TaskPlanOutput } from '@relay/shared'
+import type { LLMPort, PRFile } from '../types'
 import { seedSimPR } from '../github/sim'
+import { listRepoFiles } from './files'
 import type {
   CodingAgentPort,
   CodingAgentRequest,
@@ -21,6 +23,19 @@ import type {
  * event sequence and the UI are identical to real mode. Only these three
  * adapters change, so `GITHUB_MODE=sim` is a demo you can run on a plane and
  * `GITHUB_MODE=real` is the same code with the network attached.
+ *
+ * **The work itself is not simulated by this file.** It used to be: a hardcoded
+ * retry/jitter script with the identifier and title interpolated in, so clicking
+ * Run it on a Checkout 3DS bug narrated a webhook retry fix and named
+ * `src/retry.ts`. Now the session asks `LLMPort.planTaskWork` — the *same port*
+ * every other Relay pipeline reasons through — for a plan grounded in the
+ * sandbox checkout's real file list, and narrates that. Which means:
+ *
+ *   LLM_MODE=sim  + GITHUB_MODE=sim   deterministic per-ticket fixtures
+ *   LLM_MODE=real + GITHUB_MODE=sim   a real model plans it, nothing reaches GitHub
+ *   LLM_MODE=real + GITHUB_MODE=real  a real Claude Code session, real branch, real PR
+ *
+ * The middle row is the demo mode worth having, and it did not exist before.
  */
 
 /** Visible pacing so a demo watcher sees progress stream in. Read per call, not
@@ -45,137 +60,163 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/**
- * The scripted session. The diff it "writes" deliberately mirrors what the
- * first real agent run in this repo actually did (see docs/BUILDLOG.md): a
- * retry/jitter change, its call site, a test, a README line — and one
- * out-of-scope touch under `src/auth/**`, which `policy/risk.yaml` buckets as
- * `needs_human`. That last file is why a sim run still produces an Inbox
- * decision card and a drift warning: the simulation reproduces the real run's
- * scope creep instead of pretending an agent is tidier than it is.
- */
-function simEdits(identifier: string, title: string): PRFile[] {
-  return [
-    {
-      path: 'src/retry.ts',
-      additions: 18,
-      deletions: 4,
-      patch: [
-        '@@ -1,8 +1,22 @@',
-        ' export interface RetryPolicy {',
-        '   maxAttempts: number',
-        '   baseDelayMs: number',
-        '+  /** 0..1 — fraction of the computed delay to randomise away. */',
-        '+  jitterRatio: number',
-        ' }',
-        '',
-        '-export function nextDelay(p: RetryPolicy, attempt: number): number {',
-        '-  return p.baseDelayMs * 2 ** attempt',
-        '+export function nextDelay(p: RetryPolicy, attempt: number, rand = Math.random): number {',
-        '+  const raw = p.baseDelayMs * 2 ** attempt',
-        '+  const jitter = raw * p.jitterRatio * rand()',
-        '+  return Math.round(raw - jitter)',
-        ' }',
-      ].join('\n'),
-    },
-    {
-      path: 'src/webhook.ts',
-      additions: 9,
-      deletions: 2,
-      patch: [
-        '@@ -14,7 +14,14 @@',
-        '   for (let attempt = 0; attempt < policy.maxAttempts; attempt++) {',
-        '     const ok = await deliver(event)',
-        '     if (ok) return',
-        '-    await sleep(nextDelay(policy, attempt))',
-        '+    await sleep(nextDelay(policy, attempt))',
-        '+    if (attempt === policy.maxAttempts - 1) {',
-        '+      await deadLetter(event, `gave up after ${policy.maxAttempts} attempts`)',
-        '+    }',
-        '   }',
-      ].join('\n'),
-    },
-    {
-      path: 'test/retry.test.ts',
-      additions: 34,
-      deletions: 0,
-      patch: [
-        '@@ -1,3 +1,37 @@',
-        "+it('spreads retries with jitter instead of a fixed backoff', () => {",
-        "+  const p = { maxAttempts: 5, baseDelayMs: 100, jitterRatio: 0.2 }",
-        '+  expect(nextDelay(p, 3, () => 1)).toBeLessThan(nextDelay(p, 3, () => 0))',
-        '+})',
-      ].join('\n'),
-    },
-    {
-      path: 'README.md',
-      additions: 6,
-      deletions: 1,
-      patch: [
-        '@@ -20,1 +20,6 @@',
-        '-Retries use a fixed exponential backoff.',
-        '+Retries use exponential backoff with jitter (`jitterRatio`), and the final',
-        `+failed attempt is dead-lettered. See ${identifier}.`,
-      ].join('\n'),
-    },
-    {
-      path: 'src/auth/signature.ts',
-      additions: 3,
-      deletions: 3,
-      patch: [
-        '@@ -8,7 +8,7 @@',
-        '-  return provided === expected',
-        '+  return timingSafeEqual(Buffer.from(provided), Buffer.from(expected))',
-      ].join('\n'),
-    },
-  ].map((f) => ({ ...f, patch: `${f.patch}\n// ${title}` }))
+/** Additions/deletions read off the patch itself, so the file counts a reviewer
+ * sees can never contradict the diff they are looking at. `+++`/`---` headers
+ * are diff metadata, not changed lines. */
+export function countPatchLines(patch: string): { additions: number; deletions: number } {
+  let additions = 0
+  let deletions = 0
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue
+    if (line.startsWith('+')) additions++
+    else if (line.startsWith('-')) deletions++
+  }
+  return { additions, deletions }
 }
 
-export function createSimCodingAgent(opts: { stepMs?: number } = {}): CodingAgentPort {
+/** Plan files → the `PRFile[]` the sim `GitPort` commits verbatim. */
+export function planToEdits(plan: TaskPlanOutput): PRFile[] {
+  return plan.files.map((f) => {
+    const counted = countPatchLines(f.patch ?? '')
+    return {
+      path: f.path,
+      additions: f.additions ?? counted.additions,
+      deletions: f.deletions ?? counted.deletions,
+      patch: f.patch || undefined,
+    }
+  })
+}
+
+/**
+ * The one line of narration that is derived from the filesystem rather than
+ * from the planner: which of the proposed paths actually exist in the sandbox
+ * checkout, and which would be new. This is what stops a plausible-looking plan
+ * from quietly inventing a file tree.
+ */
+export function describeScope(plan: TaskPlanOutput, repoFiles: string[]): string | null {
+  if (plan.files.length === 0) return null
+  const known = new Set(repoFiles)
+  const parts = plan.files.map((f) => (known.has(f.path) ? f.path : `${f.path} (new file)`))
+  return `Files in scope: ${parts.join(', ')}.`
+}
+
+export interface SimCodingAgentOptions {
+  /**
+   * The planner. Sim mode's intelligence lives behind this port, not in this
+   * file — which is the entire point of the change. With `LLM_MODE=sim` it is
+   * the fixture adapter (one authored plan per seeded ticket); with
+   * `LLM_MODE=real` it is the authenticated `claude` CLI.
+   */
+  llm: LLMPort
+  /** Demo pacing per narration line. 0 in tests. */
+  stepMs?: number
+  /** Injection seam for the sandbox listing — the filesystem boundary. */
+  listFiles?: (cwd: string) => string[] | Promise<string[]>
+  logger?: { info?: (o: unknown, m?: string) => void; error?: (o: unknown, m?: string) => void }
+}
+
+export function createSimCodingAgent(opts: SimCodingAgentOptions): CodingAgentPort {
+  const list = opts.listFiles ?? ((cwd: string) => listRepoFiles(cwd))
+
   return {
     async run(req: CodingAgentRequest): Promise<CodingAgentResult> {
       if (req.signal?.aborted) return { ok: false, summary: '', error: 'cancelled' }
       const pace = stepMs(opts.stepMs)
       const identifier = req.task?.identifier ?? 'UNKNOWN-0'
       const title = req.task?.title ?? 'untitled'
+      const cancelled = (): CodingAgentResult => ({ ok: false, summary: '', error: 'cancelled' })
 
-      const script: { note: string; pct: number }[] = [
-        { note: `Picked up ${identifier}. Reading the context capsule.`, pct: 10 },
-        {
-          note: `Plan: ${title.toLowerCase()} — add a jitterRatio to RetryPolicy, apply it in nextDelay(), and dead-letter the final failed attempt.`,
-          pct: 30,
-        },
-        { note: 'Implemented src/retry.ts and threaded it through src/webhook.ts.', pct: 55 },
-        { note: 'Added a regression test in test/retry.test.ts. Suite is green (14 passing).', pct: 75 },
-        {
-          note: 'Also tightened the signature comparison in src/auth/signature.ts while I was in there — flagging it, it is outside this ticket.',
-          pct: 88,
-        },
-      ]
-
-      for (const step of script) {
+      /** Narrate one line, after the demo pause. Returns false if aborted. */
+      const say = async (note: string, pct?: number): Promise<boolean> => {
         try {
           await sleep(pace, req.signal)
         } catch {
-          return { ok: false, summary: '', error: 'cancelled' }
+          return false
         }
-        if (req.signal?.aborted) return { ok: false, summary: '', error: 'cancelled' }
-        await req.onNarrate?.({ kind: 'progress', note: step.note, pct: step.pct })
+        if (req.signal?.aborted) return false
+        await req.onNarrate?.({ kind: 'progress', note, pct })
+        return true
       }
 
+      if (!(await say(`Picked up ${identifier} — "${title}". Reading the context capsule.`, 6))) return cancelled()
+
+      const repoFiles = await list(req.cwd)
+      const grounded = repoFiles.length > 0
+      const groundingNote = grounded
+        ? `Listed the checkout at ${req.cwd}: ${repoFiles.length} file${repoFiles.length === 1 ? '' : 's'}. Planning against those, not from memory.`
+        : `There is no checkout at ${req.cwd}, so I cannot see the repository's files. I will not name paths I have not verified.`
+      if (!(await say(groundingNote, 12))) return cancelled()
+
+      let plan: TaskPlanOutput
+      try {
+        plan = await opts.llm.planTaskWork({
+          ticket: { identifier, title, description: req.task?.description },
+          repo: req.repo ?? '',
+          repoFiles,
+          capsule: req.task?.capsule,
+        })
+      } catch (err) {
+        // Same contract as every other LLM callsite: degrade, never guess. The
+        // reason is the operator's, verbatim — a missing fixture and a CLI
+        // timeout read differently and both matter.
+        const message = err instanceof Error ? err.message : String(err)
+        opts.logger?.error?.({ err, identifier }, 'sim agent: planTaskWork failed')
+        await req.onNarrate?.({ kind: 'log', note: `Could not plan ${identifier}: ${message}` })
+        return { ok: false, summary: '', error: `could not plan ${identifier}: ${message}` }
+      }
+
+      if (req.signal?.aborted) return cancelled()
+
+      if (plan.generic) {
+        // The honest degradation. No authored plan, nothing in the listing that
+        // relates to the ticket — so say that, in the run's own narration, and
+        // stop. Naming `src/retry.ts` here is exactly the lie being removed.
+        await req.onNarrate?.({
+          kind: 'progress',
+          note:
+            `I have no grounded plan for ${identifier}. ` +
+            (grounded
+              ? 'Nothing in this repository plainly relates to it, and I am not going to invent file paths to look busy. '
+              : 'The sandbox checkout is missing, so I have nothing to plan against. ') +
+            'Run with LLM_MODE=real for genuine per-ticket reasoning, or author a plan fixture for this ticket.',
+          pct: 20,
+        })
+        for (const note of plan.notes) {
+          await req.onNarrate?.({ kind: 'log', note })
+        }
+        if (plan.files.length === 0) {
+          return {
+            ok: false,
+            summary: '',
+            error:
+              `no grounded plan for ${identifier} — sim mode has no authored plan for this ticket and would have to ` +
+              `invent file paths. Set LLM_MODE=real (GITHUB_MODE can stay sim) for real reasoning with no GitHub writes.`,
+          }
+        }
+      }
+
+      const scope = describeScope(plan, repoFiles)
+      if (scope && !(await say(scope, 18))) return cancelled()
+
+      for (const step of plan.steps) {
+        if (!(await say(step.note, step.pct))) return cancelled()
+      }
+
+      if (plan.notes.length > 0) {
+        // Caveats belong on the ticket, not only in the transport log — they are
+        // what a reviewer needs before trusting the diff.
+        if (!(await say(`Worth knowing: ${plan.notes.join(' · ')}`))) return cancelled()
+      }
+
+      const edits = planToEdits(plan)
       return {
         ok: true,
-        summary: [
-          `Implemented ${identifier} (${title}).`,
-          '',
-          '- `src/retry.ts` — `RetryPolicy.jitterRatio`, applied in `nextDelay()`',
-          '- `src/webhook.ts` — dead-letter the final failed attempt',
-          '- `test/retry.test.ts` — regression test for jittered backoff',
-          '- `src/auth/signature.ts` — constant-time signature comparison (out of scope, flagged)',
-        ].join('\n'),
-        edits: simEdits(identifier, title),
+        summary:
+          plan.summary.trim() ||
+          [`Implemented ${identifier} (${title}).`, '', ...edits.map((f) => `- \`${f.path}\``)].join('\n'),
+        edits,
         costUsd: 0,
-        turns: script.length,
+        turns: plan.steps.length,
       }
     },
   }

@@ -8,6 +8,8 @@ import { startCron } from './cron'
 import { startGithubIngester } from './ingest/github-poll'
 import { startSlackIngester } from './ingest/slack-socket'
 import { reapOrphanRuns } from './agent-run/runner'
+import { reapOrphanPlanRuns } from './spec-plan/routes'
+import { registerRollupPipeline } from './spec-plan/rollup'
 import './pipelines/review'
 import './pipelines/draft'
 import './pipelines/dependency'
@@ -22,6 +24,10 @@ const cfg = loadConfig(process.env)
 const db = createDb(cfg.databaseUrl)
 const adapters = createAdapters(db, cfg)
 const ctx = { db, adapters, config: cfg }
+
+// Task Done → story Done → epic Done. Registered before the bus starts so the
+// boot-time catch-up scan sees it.
+registerRollupPipeline()
 
 const bus = startBus(ctx)
 const cronHandle = startCron(ctx)
@@ -59,6 +65,12 @@ if (cfg.modes.slack === 'real' && !cfg.slack.appToken) {
 reapOrphanRuns(db)
   .then((n) => n > 0 && app.log.warn(`reaped ${n} orphaned agent run(s) from a previous process`))
   .catch((err) => app.log.error({ err }, 'failed to reap orphaned agent runs'))
+
+// Same for a plan run: its scheduler lived in the dead process, so a `running`
+// row is a ghost holding the one-live-per-story guard.
+reapOrphanPlanRuns(ctx)
+  .then((n) => n > 0 && app.log.warn(`reaped ${n} orphaned plan run(s) from a previous process`))
+  .catch((err) => app.log.error({ err }, 'failed to reap orphaned plan runs'))
 
 app
   .listen({ port: cfg.port, host: '127.0.0.1' })

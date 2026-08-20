@@ -1,0 +1,39 @@
+{
+  "approach": "This is a documentation dependency raised by Payments: they cannot tell which v3 auth failures are retryable. The deliverable is the contract table, not code.",
+  "steps": [
+    {
+      "note": "Read the capsule: this is a cross-team dependency from Payments \u2014 kousik's note on PAY-2 says the renewal cannot tell which failures are retryable until the v3 error contract is documented.",
+      "pct": 25
+    },
+    {
+      "note": "The deliverable here is prose, not a code change. Writing docs/auth-v3-error-contract.md with one row per outcome and an explicit retryable column.",
+      "pct": 45
+    },
+    {
+      "note": "Documented four outcomes against the shapes src/auth/signature.ts actually returns \u2014 valid, missing, length_mismatch, mismatch \u2014 plus the transport-level cases (timeout, 5xx) that are the only retryable ones.",
+      "pct": 68
+    },
+    {
+      "note": "Linked it from the README so Payments can find it without asking. No source file changed, so there is nothing to test beyond the docs build.",
+      "pct": 84
+    }
+  ],
+  "files": [
+    {
+      "path": "docs/auth-v3-error-contract.md",
+      "why": "new: the artefact the dependency asked for",
+      "patch": "@@ -0,0 +1,26 @@\n+# v3 auth client \u2014 error contract\n+\n+PLT-4, raised by Payments (PAY-2). v3 replaced a thrown exception with a typed\n+result, so a caller has to decide what to do per outcome. Only transport\n+failures are retryable; every verification outcome is terminal.\n+\n+| Outcome | Meaning | Retryable | Caller should |\n+|---|---|---|---|\n+| `valid` | Signature matched in constant time | \u2014 | Proceed |\n+| `missing` | No signature header on the request | No | Reject 401, do not renew |\n+| `length_mismatch` | Header present but the wrong length | No | Reject 401, log the sender |\n+| `mismatch` | Correct length, wrong digest | No | Reject 401, alert on repeats |\n+| transport timeout | The auth client never answered | **Yes** | Retry with backoff |\n+| transport 5xx | Auth service is degraded | **Yes** | Retry with backoff |\n+\n+## Why this matters to mandate renewal\n+\n+A renewal that treats `mismatch` as retryable spins against a token that will\n+never verify. A renewal that treats a timeout as terminal records a failed\n+renewal that would have succeeded. Neither may report success with an empty\n+body \u2014 that is the PAY-2 defect.\n"
+    },
+    {
+      "path": "README.md",
+      "why": "so the contract is discoverable from the repo root",
+      "patch": "@@ -8,6 +8,10 @@\n It exists so a Claude Code session driven through Relay's MCP server has something\n meaningful to change, and so Relay's polling ingester + F3 risk-decomposition\n pipeline have real PRs to analyse.\n+\n+## Docs\n+\n+- [`docs/auth-v3-error-contract.md`](docs/auth-v3-error-contract.md) \u2014 which v3 auth failures are retryable (PLT-4)\n"
+    }
+  ],
+  "summary": "Implements **PLT-4** \u2014 document the v3 auth client error contract for mandate renewal.\n\n- `docs/auth-v3-error-contract.md` \u2014 new: one row per outcome with an explicit retryable column, written against the shapes `src/auth/signature.ts` actually returns\n- `README.md` \u2014 link it from the root\n\nNo source file changed. This unblocks PAY-2, which needs to know which failures are worth retrying.",
+  "generic": false,
+  "notes": [
+    "Documentation only \u2014 `**/*.md` is auto_cleared by policy/risk.yaml, so this should not need a human.",
+    "The retryable column reflects the current implementation; if v3 adds a rate-limit outcome the table needs a row."
+  ]
+}

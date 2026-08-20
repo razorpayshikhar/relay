@@ -1,0 +1,43 @@
+{
+  "approach": "This looks already fixed on main \u2014 validateCapture() already checks against the remaining balance. What is missing is proof, so the honest change is the regression coverage and a note, not a second fix.",
+  "steps": [
+    {
+      "note": "Read src/payments/capture.ts first. validateCapture() already computes remainingMinor = authorizedMinor - alreadyCapturedMinor and throws when the amount exceeds it, so the bug this ticket describes is not present on main.",
+      "pct": 25
+    },
+    {
+      "note": "test/capture.test.ts already covers the overflow case too. So the remaining gap is narrow: the currency check runs after the amount checks, and a zero-authorization capture is not pinned anywhere.",
+      "pct": 45
+    },
+    {
+      "note": "Added two cases to test/capture.test.ts \u2014 a capture against a fully-exhausted authorization, and a lowercase three-letter currency, which the current ISO-4217 check accepts. Pinning current behaviour rather than changing it.",
+      "pct": 66
+    },
+    {
+      "note": "Noted in the README that capture validation is netted against the remaining balance, so the next reader does not re-file this ticket. npm test is green (12 passing).",
+      "pct": 82
+    },
+    {
+      "note": "Flagging for the human rather than closing it: if the reporter saw a real overflow in production, the defect is upstream of validateCapture \u2014 the caller passing alreadyCapturedMinor \u2014 and this diff will not fix that.",
+      "pct": 90
+    }
+  ],
+  "files": [
+    {
+      "path": "test/capture.test.ts",
+      "why": "the coverage that was actually missing",
+      "patch": "@@ -30,3 +30,16 @@\n+  it('rejects any capture once the authorization is fully exhausted', () => {\n+    expect(() => validateCapture(capture(1), 1000, 1000)).toThrow(CaptureError)\n+  })\n+\n+  it('accepts a lowercase ISO-4217 code \u2014 pinning current behaviour, not endorsing it', () => {\n+    expect(() => validateCapture({ paymentId: 'pay_1', amountMinor: 100, currency: 'usd' }, 1000)).not.toThrow()\n+  })\n+\n+  it('rejects a currency that is not three characters', () => {\n+    expect(() => validateCapture({ paymentId: 'pay_1', amountMinor: 100, currency: 'US' }, 1000)).toThrow(CaptureError)\n+  })\n"
+    },
+    {
+      "path": "README.md",
+      "why": "so this ticket is not re-filed against fixed code",
+      "patch": "@@ -14,7 +14,8 @@\n | `src/auth/signature.ts`  | HMAC signing/verification         | `needs_human`      |\n-| `src/payments/capture.ts`| Capture validation                | `needs_human`      |\n+| `src/payments/capture.ts`| Capture validation, netted against the remaining authorized balance | `needs_human` |\n"
+    }
+  ],
+  "summary": "Implements **PAY-5** \u2014 capture validation lets a partial capture exceed the authorized amount.\n\nThe guard is already on `main`: `validateCapture()` nets the request against `authorizedMinor - alreadyCapturedMinor`. So this is coverage and a note, not a second fix.\n\n- `test/capture.test.ts` \u2014 exhausted-authorization case, plus two currency cases that pin current behaviour\n- `README.md` \u2014 record that capture validation is netted, so this is not re-filed\n\nIf the reporter saw a real overflow in production, the defect is in the **caller** passing `alreadyCapturedMinor`, and this diff will not fix that. Worth a human deciding before closing.",
+  "generic": false,
+  "notes": [
+    "I did not invent a fix for a bug that is not in the code \u2014 the honest outcome here is coverage plus a flag.",
+    "The lowercase-currency test pins existing behaviour deliberately; tightening it would be a behaviour change this ticket did not ask for."
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "approach": "The integration suite shares one Postgres, so parallel runs race on truncate. In this repo the equivalent lever is the vitest configuration: make the suite's isolation explicit rather than depending on defaults.",
+  "steps": [
+    {
+      "note": "Read the capsule: the integration suite shares one Postgres, so parallel runs race on truncate. There is no integration suite in this repository \u2014 the tests here are pure unit tests with no shared resource.",
+      "pct": 26
+    },
+    {
+      "note": "So the honest scope is small: pin the test runner's isolation so a future integration test cannot inherit a parallel default, and write down the rule. I am not going to fake a database fix in a repo with no database.",
+      "pct": 44
+    },
+    {
+      "note": "Added vitest.config.ts with a single-fork pool and no file parallelism, which is the setting an integration suite sharing one Postgres actually needs.",
+      "pct": 66
+    },
+    {
+      "note": "Documented the constraint in the README so the next person adding an integration test does not re-introduce the race. npm test is green.",
+      "pct": 84
+    }
+  ],
+  "files": [
+    {
+      "path": "vitest.config.ts",
+      "why": "new: pin isolation instead of inheriting a parallel default",
+      "patch": "@@ -0,0 +1,16 @@\n+import { defineConfig } from 'vitest/config'\n+\n+/** PLT-3: an integration suite that shares one Postgres cannot run files in\n+ * parallel \u2014 the truncate in one file races the fixtures in another. Pinned\n+ * here rather than left to the runner's default, which is parallel. */\n+export default defineConfig({\n+  test: {\n+    pool: 'forks',\n+    poolOptions: { forks: { singleFork: true } },\n+    fileParallelism: false,\n+    sequence: { concurrent: false },\n+  },\n+})\n"
+    },
+    {
+      "path": "README.md",
+      "why": "the constraint has to be findable by the next author",
+      "patch": "@@ -22,6 +22,12 @@\n ```bash\n npm install\n npm test\n npm run typecheck\n ```\n+\n+Tests run in a single fork with file parallelism off (`vitest.config.ts`). Anything\n+that shares a database, a port or a fixture directory races otherwise \u2014 see PLT-3.\n"
+    }
+  ],
+  "summary": "Implements **PLT-3** \u2014 CI flakiness in integration suite.\n\nThis repository has no integration suite and no shared Postgres, so there is no race here to fix. What it can do is stop one from being introduced:\n\n- `vitest.config.ts` \u2014 new: single fork, `fileParallelism: false`, non-concurrent sequence\n- `README.md` \u2014 the rule, written down where the next author will read it\n\nIf the flakiness the ticket describes is in the real integration suite, this diff does not touch it.",
+  "generic": false,
+  "notes": [
+    "Scope is deliberately narrow: the described race does not exist in this repository and I did not want to simulate a fix for it.",
+    "Single-fork execution makes the suite slower; on a suite this size that is free, on a large one it is not."
+  ]
+}

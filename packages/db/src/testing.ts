@@ -18,7 +18,8 @@ export async function resetDb(target: Db = testDb()): Promise<void> {
       events, users, teams, workflow_states, projects, labels,
       work_items, work_item_labels, links, prs, review_units, drafts,
       agents, agent_sessions, agent_runs, capability_events, activities, comments,
-      attention_items, standups, deploys, sim_state
+      attention_items, standups, deploys, sim_state,
+      source_documents, spec_plans, plan_runs, plan_run_tasks
     RESTART IDENTITY CASCADE
   `)
 }

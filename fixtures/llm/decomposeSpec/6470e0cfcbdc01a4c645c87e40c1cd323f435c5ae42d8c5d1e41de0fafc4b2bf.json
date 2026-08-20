@@ -1,0 +1,259 @@
+{
+  "epic": {
+    "key": "idempotent-refunds",
+    "title": "Idempotent refunds for the payments gateway",
+    "summary": "Make refund creation idempotent so a retried request returns the original refund instead of issuing a second one. Scoped to refunds only, behind a per-merchant flag.",
+    "acceptanceCriteria": [
+      "A retried refund with the same Idempotency-Key returns the original refund and its original HTTP status, and creates nothing new",
+      "A key reused with a different payload is rejected with 409 idempotency_key_reused",
+      "Keys expire after 24 hours and the same key is then a fresh request",
+      "A first-time refund's response body is byte-identical to today's"
+    ],
+    "specExcerpt": "Refund creation is not idempotent. When a merchant's HTTP client retries a `POST /v1/payments/:id/refund` — a socket timeout, a load balancer retry, an impatient dashboard user double-clicking — the gateway creates a second refund against the same payment. We have issued duplicate refunds to 41 merchants in the last quarter, and each one is recovered by hand through a finance ticket.",
+    "sectionTitle": "Problem",
+    "files": ["src/refunds/", "src/idempotency/"],
+    "teamKey": "PAY",
+    "blocks": [],
+    "blockedBy": [],
+    "stories": [
+      {
+        "key": "idempotency-store",
+        "title": "The idempotency key store, durable and transactional",
+        "summary": "A new idempotency_keys table with an in_flight → completed state machine, plus the batched expiry sweep that reclaims it.",
+        "acceptanceCriteria": [
+          "The key record is written in the same transaction as the refund",
+          "A concurrent retry is refused, not queued behind a lock",
+          "Rows past expires_at are reclaimed without a long transaction"
+        ],
+        "specExcerpt": "Keys live in a new `idempotency_keys` table, not in Redis: the record has to survive a cache eviction or a duplicate refund gets through, and it has to be written in the same transaction as the refund itself.",
+        "sectionTitle": "The idempotency store",
+        "files": ["src/idempotency/"],
+        "teamKey": "PAY",
+        "blocks": ["refund-handler"],
+        "blockedBy": [],
+        "tasks": [
+          {
+            "key": "store-migration",
+            "title": "Add the idempotency_keys table by migration",
+            "summary": "The table the whole feature rests on: key scoped by merchant, the request hash, the stored response, a state column and an expiry.",
+            "acceptanceCriteria": [
+              "A migration creates idempotency_keys with key as primary key, merchant_id, request_hash, response_status, response_body, state, created_at and expires_at",
+              "state is constrained to 'in_flight' or 'completed'",
+              "The migration is additive — it ships enabled and independently of the feature flag",
+              "Migrating up and down on a copy of the schema leaves no residue"
+            ],
+            "specExcerpt": "idempotency_keys\n  key             text primary key   -- merchant-supplied, scoped by merchant_id\n  merchant_id     text not null\n  request_hash    text not null      -- sha256 of the canonical request body\n  response_status smallint\n  response_body   jsonb\n  state           text not null      -- 'in_flight' | 'completed'\n  created_at      timestamptz not null default now()\n  expires_at      timestamptz not null",
+            "sectionTitle": "The idempotency store",
+            "files": ["migrations/", "src/idempotency/schema"],
+            "teamKey": "PAY",
+            "estimate": 2,
+            "blocks": ["store-access", "expiry-sweep"],
+            "blockedBy": []
+          },
+          {
+            "key": "store-access",
+            "title": "Implement the in_flight → completed state machine",
+            "summary": "Insert-as-in_flight in its own transaction, promote to completed in the refund's transaction, and refuse a concurrent retry rather than waiting on a lock.",
+            "acceptanceCriteria": [
+              "The first request inserts the row as in_flight in its own transaction",
+              "A concurrent retry against an in_flight row returns 409 request_in_progress immediately and never blocks",
+              "The row moves to completed in the same transaction that commits the refund",
+              "A crash between the two leaves an in_flight row that the sweep reclaims — covered by a test"
+            ],
+            "specExcerpt": "The `state` column is what makes concurrent retries safe. The first request inserts the row as `in_flight` inside its own transaction; a concurrent retry sees the existing row and returns `409 request_in_progress` rather than waiting, because holding an HTTP connection open behind a lock is how we cause cascading timeouts.",
+            "sectionTitle": "The idempotency store",
+            "files": ["src/idempotency/store"],
+            "teamKey": "PAY",
+            "estimate": 3,
+            "blocks": ["handler-branches"],
+            "blockedBy": ["store-migration"]
+          },
+          {
+            "key": "expiry-sweep",
+            "title": "Batched expiry sweep for stale keys",
+            "summary": "A ten-minute background job that deletes expired rows in batches, so an abandoned in_flight row cannot wedge a key forever.",
+            "acceptanceCriteria": [
+              "The sweep runs every ten minutes",
+              "It deletes in batches of 1000 and never holds a long transaction",
+              "A key past expires_at is treated as new by the handler — covered by a test",
+              "The sweep samples the keys_live gauge"
+            ],
+            "specExcerpt": "A background sweep deletes rows past `expires_at`. It runs every ten minutes and deletes in batches of 1000 so it never holds a long transaction.",
+            "sectionTitle": "The idempotency store",
+            "files": ["src/idempotency/sweep"],
+            "teamKey": "PAY",
+            "estimate": 2,
+            "blocks": [],
+            "blockedBy": ["store-migration"]
+          }
+        ]
+      },
+      {
+        "key": "refund-handler",
+        "title": "Wire idempotency into the refund handler",
+        "summary": "The header stays optional; when it is present the handler branches on the four insert outcomes and replays the stored response verbatim.",
+        "acceptanceCriteria": [
+          "A request with no Idempotency-Key behaves exactly as today",
+          "Each of the four insert outcomes has a table-driven test",
+          "The existing refund suite passes unchanged with no header present"
+        ],
+        "specExcerpt": "If no `Idempotency-Key` header is present, behave exactly as today. The header is optional and will stay optional — making it mandatory would break every existing integration.",
+        "sectionTitle": "Request handling",
+        "files": ["src/refunds/handler"],
+        "teamKey": "PAY",
+        "blocks": [],
+        "blockedBy": ["idempotency-store"],
+        "tasks": [
+          {
+            "key": "canonical-request-hash",
+            "title": "Canonicalise the request body and hash it",
+            "summary": "sha256 over sorted keys, no whitespace, amount in the minor unit — so a semantically identical retry hashes identically.",
+            "acceptanceCriteria": [
+              "request_hash is sha256 over the canonical body: sorted keys, no whitespace, amount normalised to the minor unit",
+              "Two payloads differing only in key order or whitespace hash the same",
+              "An amount expressed in major units hashes the same as its minor-unit equivalent",
+              "The function is pure and independently unit-tested"
+            ],
+            "specExcerpt": "Compute `request_hash` over the canonical request body: sorted keys, no whitespace, amount normalised to the minor unit.",
+            "sectionTitle": "Request handling",
+            "files": ["src/idempotency/canonical"],
+            "teamKey": "PAY",
+            "estimate": 2,
+            "blocks": ["handler-branches"],
+            "blockedBy": []
+          },
+          {
+            "key": "handler-branches",
+            "title": "Branch the refund handler on the four insert outcomes",
+            "summary": "First-time request, matching replay, hash mismatch, still in flight — four outcomes, four responses, no fall-through.",
+            "acceptanceCriteria": [
+              "Insert succeeds → the existing refund path runs, then the status and body are stored and the row marked completed",
+              "Insert conflicts with a matching request_hash → the stored response_status and response_body are returned verbatim",
+              "Insert conflicts with a differing request_hash → 409 idempotency_key_reused with the key echoed back",
+              "Insert conflicts on an in_flight row → 409 request_in_progress",
+              "A concurrency test proves two simultaneous requests with the same key produce exactly one refund"
+            ],
+            "specExcerpt": "Attempt to insert `(key, merchant_id, request_hash)` as `in_flight`.\n   - Insert succeeds → this is a first-time request. Continue to the existing\n     refund path, then store the status and body and mark the row `completed`.\n   - Insert conflicts and the stored `request_hash` matches → this is a replay.\n     Return the stored `response_status` and `response_body` verbatim.\n   - Insert conflicts and the stored `request_hash` differs → return\n     `409 idempotency_key_reused` with the key echoed back.\n   - Insert conflicts and the row is still `in_flight` → return\n     `409 request_in_progress`.",
+            "sectionTitle": "Request handling",
+            "files": ["src/refunds/handler"],
+            "teamKey": "PAY",
+            "estimate": 5,
+            "blocks": ["feature-flag", "counters"],
+            "blockedBy": ["store-access", "canonical-request-hash"]
+          },
+          {
+            "key": "key-validation",
+            "title": "Cap key length and scope keys per merchant",
+            "summary": "255-character limit, and the uniqueness scope is (merchant_id, key) so two merchants can send the same string.",
+            "acceptanceCriteria": [
+              "A key longer than 255 characters is rejected with a 400",
+              "Two merchants using the identical key string do not collide",
+              "The scoping is enforced in the store, not only in the handler"
+            ],
+            "specExcerpt": "Key length is capped at 255 characters and keys are scoped per merchant, so two merchants may use the same key string without colliding.",
+            "sectionTitle": "Request handling",
+            "files": ["src/refunds/handler", "src/idempotency/store"],
+            "teamKey": "PAY",
+            "estimate": 1,
+            "blocks": [],
+            "blockedBy": []
+          },
+          {
+            "key": "feature-flag",
+            "title": "Gate the new branches behind refunds.idempotency.enabled",
+            "summary": "Per-merchant, off by default. The flag gates only the new branches — the table and the sweep ship enabled so there is no schema change during ramp.",
+            "acceptanceCriteria": [
+              "refunds.idempotency.enabled is evaluated per merchant and defaults to off",
+              "With the flag off, the handler's behaviour is byte-identical to today's",
+              "The table and the sweep are unaffected by the flag",
+              "The five named merchants can be enabled without a deploy"
+            ],
+            "specExcerpt": "Behind `refunds.idempotency.enabled`, per-merchant. Off by default. We enable it for the five merchants who filed duplicate-refund tickets last quarter, watch the counters for a week, then ramp. The flag only gates the *new* branches — the table and the sweep ship enabled, so there is no schema change during ramp.",
+            "sectionTitle": "Rollout",
+            "files": ["src/refunds/handler", "config/flags"],
+            "teamKey": "PAY",
+            "estimate": 2,
+            "blocks": [],
+            "blockedBy": ["handler-branches"]
+          }
+        ]
+      },
+      {
+        "key": "observability",
+        "title": "Counters, the conflict alert, and the oncall runbook",
+        "summary": "Three counters and a gauge, an alert on the conflict rate, and the runbook section that tells oncall the first move is to ask the merchant.",
+        "acceptanceCriteria": [
+          "All three counters and the gauge are emitted",
+          "The conflict alert fires on the documented threshold",
+          "Oncall has a written first response for each counter"
+        ],
+        "specExcerpt": "We cannot ship this blind. The handler emits three counters:",
+        "sectionTitle": "Observability",
+        "files": ["src/refunds/handler", "docs/runbooks/"],
+        "teamKey": "PAY",
+        "blocks": [],
+        "blockedBy": [],
+        "tasks": [
+          {
+            "key": "counters",
+            "title": "Emit the three idempotency counters and the keys_live gauge",
+            "summary": "replay, conflict and in_flight counters from the handler; keys_live sampled by the sweep.",
+            "acceptanceCriteria": [
+              "refund.idempotency.replay increments when a stored response is returned",
+              "refund.idempotency.conflict increments when a key is reused with a different payload",
+              "refund.idempotency.in_flight increments when a concurrent retry is refused",
+              "refund.idempotency.keys_live is sampled by the expiry sweep"
+            ],
+            "specExcerpt": "- `refund.idempotency.replay` — a stored response was returned\n- `refund.idempotency.conflict` — a key was reused with a different payload\n- `refund.idempotency.in_flight` — a concurrent retry was refused",
+            "sectionTitle": "Observability",
+            "files": ["src/refunds/handler", "src/idempotency/sweep"],
+            "teamKey": "PAY",
+            "estimate": 2,
+            "blocks": ["conflict-alert"],
+            "blockedBy": ["handler-branches"]
+          },
+          {
+            "key": "conflict-alert",
+            "title": "Alert when the conflict rate exceeds 10 per minute",
+            "summary": "Sustained conflicts almost always mean a merchant's key generation is not unique, so the alert routes to oncall with that framing.",
+            "acceptanceCriteria": [
+              "The alert fires when conflict exceeds 10 per minute for five minutes",
+              "It does not fire on a single spike",
+              "The alert body links the runbook section"
+            ],
+            "specExcerpt": "An alert fires when `conflict` exceeds 10 per minute for five minutes, which almost always means a merchant is generating keys from a non-unique source.",
+            "sectionTitle": "Observability",
+            "files": ["config/alerts"],
+            "teamKey": "PAY",
+            "estimate": 1,
+            "blocks": [],
+            "blockedBy": ["counters"]
+          },
+          {
+            "key": "runbook-section",
+            "title": "Write the oncall runbook section for idempotency alerts",
+            "summary": "What each counter means and what to do when the conflict alert fires — starting with asking the merchant, not touching the gateway.",
+            "acceptanceCriteria": [
+              "Each of the three counters has a one-line meaning and a first action",
+              "The conflict-alert response starts with contacting the merchant about key generation",
+              "The section explicitly says not to change the gateway as a first response"
+            ],
+            "specExcerpt": "The oncall runbook needs a section on what each counter means and what to do when the conflict alert fires, because the first response to a spike is to ask the merchant how they generate keys, not to touch the gateway.",
+            "sectionTitle": "Observability",
+            "files": ["docs/runbooks/refunds"],
+            "teamKey": "PLT",
+            "estimate": 1,
+            "blocks": [],
+            "blockedBy": []
+          }
+        ]
+      }
+    ]
+  },
+  "notes": [
+    "The spec names four insert outcomes but does not say what happens when the stored response was a 5xx — assumed a stored failure is replayed like any other response, which is worth confirming.",
+    "24-hour expiry is stated in Goals but the table has expires_at with no default; assumed the handler sets it to created_at + 24h.",
+    "The runbook task is filed to Platform because the oncall rotation and runbook repo are theirs, not Payments'.",
+    "Non-goals exclude payouts, settlements and transfers, so nothing here touches them."
+  ]
+}

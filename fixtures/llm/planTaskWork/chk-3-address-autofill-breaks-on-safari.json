@@ -1,0 +1,34 @@
+{
+  "approach": "This is a browser autofill defect in the checkout form's markup. There is no frontend in this repository, so there is nothing here I can honestly fix.",
+  "steps": [
+    {
+      "note": "Read the capsule: Safari autofills the address line into the postcode field. That is an `autocomplete` attribute problem in the checkout form's markup.",
+      "pct": 28
+    },
+    {
+      "note": "Listed the checkout. This repository is a TypeScript service \u2014 retry, webhook, auth, payments. There is no form, no template and no frontend, so the defect is not present in any file here.",
+      "pct": 52
+    },
+    {
+      "note": "I am not going to edit a backend file to look productive. The only honest change is to write the finding down so the next person does not repeat the search.",
+      "pct": 70
+    },
+    {
+      "note": "Recorded it in README.md under a short 'Out of scope' note pointing at the checkout frontend, and left every source file untouched.",
+      "pct": 84
+    }
+  ],
+  "files": [
+    {
+      "path": "README.md",
+      "why": "the only honest change: record that the fix is not in this repo",
+      "patch": "@@ -30,3 +30,9 @@\n ## Known issue\n \n+## Out of scope for this repository\n+\n+CHK-3 (Safari autofills the address line into the postcode field) is an\n+`autocomplete` attribute defect in the checkout form's markup. There is no\n+frontend here, so it cannot be fixed in this repository.\n"
+    }
+  ],
+  "summary": "**CHK-3** \u2014 address autofill breaks on Safari.\n\nNo fix in this repository. The defect is an `autocomplete` attribute problem in the checkout form's markup, and this repo is a backend service \u2014 no form, no template, no frontend.\n\n- `README.md` \u2014 records the finding so the next person does not repeat the search\n\nThe ticket needs re-pointing at the checkout frontend.",
+  "generic": false,
+  "notes": [
+    "Deliberately did not touch a source file. A one-line README note is the honest output when the bug is not in the code you can see.",
+    "The real fix is `autocomplete=\"postal-code\"` on the postcode input, in whichever repository owns the checkout form."
+  ]
+}

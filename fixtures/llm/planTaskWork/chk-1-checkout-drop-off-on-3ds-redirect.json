@@ -1,0 +1,57 @@
+{
+  "approach": "The 3DS return leg identifies the session by cookie, and Safari and in-app webviews drop it. Carry the session in a signed state parameter on the redirect URL instead, verified with the HMAC helper this repo already has.",
+  "steps": [
+    {
+      "note": "Read the capsule: ananya's note says drop-off is ~18% of card payments on the 3DS return leg, and the callback lands without the checkout cookie on Safari and in-app webviews. So the session lookup, not the payment, is what fails.",
+      "pct": 20
+    },
+    {
+      "note": "This repository has no checkout module \u2014 the closest thing is src/auth/signature.ts, which already does constant-time HMAC. Building on that rather than inventing a crypto helper: the return leg can carry a signed state parameter instead of relying on a cookie.",
+      "pct": 34
+    },
+    {
+      "note": "Added src/checkout/session.ts: issueState() signs {sessionId, paymentId, exp} with the existing sign(), and resumeState() verifies it in constant time and refuses an expired or tampered token. No cookie involved.",
+      "pct": 52
+    },
+    {
+      "note": "Exported the pair from src/index.ts so the redirect builder and the callback handler use one implementation rather than two.",
+      "pct": 66
+    },
+    {
+      "note": "Added test/checkout-session.test.ts: a round trip resumes, a flipped character is refused, an expired token is refused, and a token signed with the wrong secret is refused. npm test is green.",
+      "pct": 82
+    },
+    {
+      "note": "This touches src/auth/** (it re-exports the signing helper's guarantees into a new caller), which policy/risk.yaml buckets as needs_human \u2014 flagging it rather than treating it as cleared.",
+      "pct": 90
+    }
+  ],
+  "files": [
+    {
+      "path": "src/checkout/session.ts",
+      "why": "new: the cookie-free return leg the ticket needs",
+      "patch": "@@ -0,0 +1,52 @@\n+import { sign, verify } from '../auth/signature'\n+\n+/** CHK-1: the 3DS return leg identified the checkout session by cookie, and\n+ * Safari and in-app webviews drop that cookie on a cross-site redirect back \u2014\n+ * roughly 18% of card payments. The session now travels in a signed `state`\n+ * parameter on the redirect URL, so the callback needs no cookie at all. */\n+\n+export interface CheckoutState {\n+  sessionId: string\n+  paymentId: string\n+  /** Unix seconds. Short \u2014 this only has to survive one redirect. */\n+  exp: number\n+}\n+\n+export type ResumeResult =\n+  | { status: 'resumed'; state: CheckoutState }\n+  | { status: 'expired' }\n+  | { status: 'tampered' }\n+  | { status: 'malformed' }\n+\n+const encode = (s: string): string => Buffer.from(s, 'utf-8').toString('base64url')\n+const decode = (s: string): string => Buffer.from(s, 'base64url').toString('utf-8')\n+\n+/** `<payload>.<signature>` \u2014 safe in a query string. */\n+export function issueState(secret: string, state: CheckoutState): string {\n+  const payload = encode(JSON.stringify(state))\n+  return `${payload}.${sign(secret, payload)}`\n+}\n+\n+/** Verifies the token from the 3DS callback. Constant-time, and expiry is\n+ * checked only after the signature \u2014 an attacker learns nothing from timing. */\n+export function resumeState(secret: string, token: string | undefined, now = Math.floor(Date.now() / 1000)): ResumeResult {\n+  if (!token || !token.includes('.')) return { status: 'malformed' }\n+  const [payload, signature] = token.split('.', 2) as [string, string]\n+  if (!verify(secret, payload, signature)) return { status: 'tampered' }\n+  let state: CheckoutState\n+  try {\n+    state = JSON.parse(decode(payload)) as CheckoutState\n+  } catch {\n+    return { status: 'malformed' }\n+  }\n+  if (!state.sessionId || !state.paymentId || typeof state.exp !== 'number') return { status: 'malformed' }\n+  if (state.exp <= now) return { status: 'expired' }\n+  return { status: 'resumed', state }\n+}\n"
+    },
+    {
+      "path": "src/index.ts",
+      "why": "the redirect builder and the callback must share one implementation",
+      "patch": "@@ -1,4 +1,5 @@\n export * from './retry'\n export * from './webhook'\n export { sign, verify } from './auth/signature'\n export { validateCapture, CaptureError, type Capture } from './payments/capture'\n+export { issueState, resumeState, type CheckoutState, type ResumeResult } from './checkout/session'\n"
+    },
+    {
+      "path": "test/checkout-session.test.ts",
+      "why": "a redirect that silently fails to resume is the whole bug",
+      "patch": "@@ -0,0 +1,36 @@\n+import { describe, expect, it } from 'vitest'\n+import { issueState, resumeState, type CheckoutState } from '../src/checkout/session'\n+\n+const secret = 'chk_secret'\n+const state: CheckoutState = { sessionId: 'ses_1', paymentId: 'pay_1', exp: 2_000 }\n+\n+describe('3DS return leg (CHK-1)', () => {\n+  it('resumes a session with no cookie at all', () => {\n+    const token = issueState(secret, state)\n+    expect(resumeState(secret, token, 1_000)).toEqual({ status: 'resumed', state })\n+  })\n+\n+  it('refuses a tampered payload', () => {\n+    const token = issueState(secret, state)\n+    const flipped = token.replace(/^./, (c) => (c === 'a' ? 'b' : 'a'))\n+    expect(resumeState(secret, flipped, 1_000).status).toBe('tampered')\n+  })\n+\n+  it('refuses a token signed with another secret', () => {\n+    expect(resumeState(secret, issueState('other', state), 1_000).status).toBe('tampered')\n+  })\n+\n+  it('refuses an expired token', () => {\n+    expect(resumeState(secret, issueState(secret, state), 3_000).status).toBe('expired')\n+  })\n+\n+  it('refuses a missing or shapeless token', () => {\n+    expect(resumeState(secret, undefined, 1_000).status).toBe('malformed')\n+    expect(resumeState(secret, 'nonsense', 1_000).status).toBe('malformed')\n+  })\n+})\n"
+    },
+    {
+      "path": "README.md",
+      "why": "the layout table is the map of this repo",
+      "patch": "@@ -14,6 +14,7 @@\n | `src/auth/signature.ts`  | HMAC signing/verification         | `needs_human`      |\n+| `src/checkout/session.ts`| Signed 3DS return-leg state       | `needs_human`      |\n | `src/payments/capture.ts`| Capture validation                | `needs_human`      |\n"
+    }
+  ],
+  "summary": "Implements **CHK-1** \u2014 checkout drop-off on 3DS redirect.\n\nThe payment was never the problem: the return leg looked the session up by cookie, and Safari and in-app webviews drop that cookie on the cross-site redirect back (~18% of card payments).\n\n- `src/checkout/session.ts` \u2014 new: `issueState()` / `resumeState()` carry `{sessionId, paymentId, exp}` in a signed `state` parameter, verified in constant time with the existing HMAC helper. No cookie involved\n- `src/index.ts` \u2014 export the pair so the redirect builder and the callback share one implementation\n- `test/checkout-session.test.ts` \u2014 round trip, tampered payload, wrong secret, expired, malformed\n- `README.md` \u2014 layout table\n\nThis leans on `src/auth/**`, a `needs_human` path. Please review the token shape and the expiry window.",
+  "generic": false,
+  "notes": [
+    "This repository has no checkout code, so the fix adds a module and reuses src/auth/signature.ts rather than editing something that does not exist.",
+    "The expiry window is a guess \u2014 long enough for a 3DS challenge, short enough that a leaked URL is not a session. A human should set it."
+  ]
+}

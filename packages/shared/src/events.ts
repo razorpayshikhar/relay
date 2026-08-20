@@ -20,6 +20,9 @@ export const touchedKindValues = [
   'team',
   'review_unit',
   'agent_run',
+  'source_document',
+  'spec_plan',
+  'plan_run',
 ] as const
 
 /**
@@ -48,6 +51,44 @@ export const agentRunEventTypes = agentRunStageValues.map((s) => `agent.run.${s}
 export function agentRunEventType(stage: AgentRunStage): string {
   return `agent.run.${stage}`
 }
+
+/**
+ * Spec decomposition and the orchestrator that runs a plan.
+ *
+ * `spec.plan.proposed` is a *proposal* — nothing exists in the work graph
+ * until a human clicks through and `spec.plan.accepted` lands. That one event
+ * carries every id, identifier, number and link in its payload and its reducer
+ * inserts the whole tree in a single transaction, so a bad decomposition can
+ * never leave half a tree behind (and a replay reproduces it byte-identically).
+ *
+ * `plan.run.*` is the orchestrator: one run per "finish this story", one
+ * `agent.run.*` per child task underneath it. The orchestrator schedules; it
+ * does not re-implement spawning.
+ */
+export const specEventTypes = [
+  'spec.ingested',
+  'spec.plan.proposed',
+  'spec.plan.accepted',
+  'spec.plan.discarded',
+] as const
+
+export const planRunStageValues = [
+  'started',
+  'task_dispatched',
+  'task_settled',
+  'task_blocked',
+  'finished',
+] as const
+export type PlanRunStage = (typeof planRunStageValues)[number]
+
+export const planRunEventTypes = planRunStageValues.map((s) => `plan.run.${s}` as const)
+
+/** Roll-up: every child task done → the story transitions; every story done →
+ * the epic does. A distinct event type (not `ui.item.state_changed`) because
+ * the actor is the system and the activity feed should say why. */
+export const PLAN_ROLLUP_EVENT = 'plan.item.rolled_up'
+
+export const planEventTypes = [...specEventTypes, ...planRunEventTypes, PLAN_ROLLUP_EVENT] as const
 
 export interface Touched {
   kind: (typeof touchedKindValues)[number]

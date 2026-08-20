@@ -1,0 +1,58 @@
+{
+  "epic": {
+    "key": "unrecorded-spec",
+    "title": "Sim mode has no recorded decomposition for this document",
+    "summary": "Relay is running with LLM_MODE=sim, which answers from fixtures/llm/decomposeSpec/. There is no fixture for this document, so this is the shape of a plan rather than a plan — do not accept it as-is.",
+    "acceptanceCriteria": [
+      "Start the server with LLM_MODE=real to send this document to the authenticated claude CLI",
+      "Or import fixtures/specs/idempotent-refunds.md, which has a recorded decomposition"
+    ],
+    "specExcerpt": "",
+    "sectionTitle": "",
+    "files": [],
+    "blocks": [],
+    "blockedBy": [],
+    "stories": [
+      {
+        "key": "read-the-document",
+        "title": "Read the document and decide the slices yourself",
+        "summary": "A real decomposition names the actual sections of this spec. This placeholder cannot, because no model was called.",
+        "acceptanceCriteria": ["Replace this story with the slices the spec actually describes"],
+        "specExcerpt": "",
+        "sectionTitle": "",
+        "files": [],
+        "blocks": [],
+        "blockedBy": [],
+        "tasks": [
+          {
+            "key": "placeholder-first-slice",
+            "title": "First incremental slice",
+            "summary": "One pull request's worth of work, with acceptance criteria and the passage of the spec that specifies it.",
+            "acceptanceCriteria": ["Written by hand, or by a real decomposition"],
+            "specExcerpt": "",
+            "sectionTitle": "",
+            "files": [],
+            "blocks": ["placeholder-second-slice"],
+            "blockedBy": []
+          },
+          {
+            "key": "placeholder-second-slice",
+            "title": "Second slice, which builds on the first",
+            "summary": "Kept blocked by the first slice so the dependency edge is visible in the review view.",
+            "acceptanceCriteria": ["Written by hand, or by a real decomposition"],
+            "specExcerpt": "",
+            "sectionTitle": "",
+            "files": [],
+            "blocks": [],
+            "blockedBy": ["placeholder-first-slice"]
+          }
+        ]
+      }
+    ]
+  },
+  "notes": [
+    "This is the fixture adapter's fallback, not a decomposition. LLM_MODE=sim looks up fixtures/llm/decomposeSpec/<sha256 of the call input>.json and fell through to default.json.",
+    "Every excerpt is empty on purpose: an invented quote attributed to your spec would be worse than none.",
+    "fixtures/specs/idempotent-refunds.md has a recorded decomposition — import that to see the real shape, or run with LLM_MODE=real."
+  ]
+}

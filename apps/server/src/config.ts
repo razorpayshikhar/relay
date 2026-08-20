@@ -64,6 +64,17 @@ export interface RelayConfig {
     /** Model for the spawned session (defaults to `llmModel`). */
     model: string
   }
+  /** Spec decomposition + the plan orchestrator (apps/server/src/spec-plan/**). */
+  plan: {
+    /**
+     * Max concurrent agent runs inside one plan run. Ten `claude` sessions at
+     * once thrashes the machine and burns tokens, so this is capped and
+     * configurable rather than "as many as the DAG allows".
+     */
+    concurrency: number
+    /** Raw `RELAY_PLAN_GATE` — `pr` (default) or `merged`. See scheduler.ts. */
+    gate: string | undefined
+  }
   logger?: { error: (obj: unknown, msg?: string) => void; info: (obj: unknown, msg?: string) => void }
 }
 
@@ -127,5 +138,20 @@ export function loadConfig(env: Record<string, string | undefined>): RelayConfig
       maxBudgetUsd: env.RELAY_AGENT_MAX_USD ? Number(env.RELAY_AGENT_MAX_USD) : undefined,
       model: env.RELAY_AGENT_MODEL ?? env.RELAY_LLM_MODEL ?? 'claude-sonnet-5',
     },
+    plan: {
+      concurrency: clampConcurrency(env.RELAY_PLAN_CONCURRENCY),
+      gate: env.RELAY_PLAN_GATE,
+    },
   }
+}
+
+/** 1..8. Zero would deadlock every plan run; a large value is a foot-gun that
+ * spawns one `claude` process per task simultaneously. */
+export function clampConcurrency(raw: string | undefined): number {
+  // A blank env var means "unset", not zero — `Number('')` is 0, which would
+  // clamp to 1 and quietly serialise every plan run.
+  if (raw === undefined || raw.trim() === '') return 3
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 3
+  return Math.min(8, Math.max(1, Math.floor(n)))
 }

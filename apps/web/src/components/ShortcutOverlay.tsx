@@ -3,7 +3,7 @@ import { useStore } from '../lib/store'
 import { useKeymap, KEYMAP } from '../lib/keymap'
 import { Kbd, Micro, Rule } from './primitives'
 
-const CATEGORY_ORDER = ['General', 'Navigation', 'Create', 'Issue', 'View', 'List']
+const CATEGORY_ORDER = ['General', 'Navigation', 'Create', 'Issue', 'View', 'List', 'Inbox']
 
 function displayKey(k: string): string {
   return k.replace('cmd+', '⌘').replace('shift+', '⇧').replace('alt+', '⌥').replace(' ', ' then ')

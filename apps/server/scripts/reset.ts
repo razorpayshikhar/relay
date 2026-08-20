@@ -12,7 +12,8 @@ async function main() {
     events, work_items, work_item_labels, links, prs, review_units, drafts,
     agent_sessions, agent_runs, capability_events, activities, comments,
     attention_items, standups, sim_state, users, teams, workflow_states,
-    projects, labels, agents, deploys cascade`)
+    projects, labels, agents, deploys,
+    source_documents, spec_plans, plan_runs, plan_run_tasks cascade`)
   await seed(url)
   console.log('reset + reseed complete')
 }

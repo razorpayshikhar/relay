@@ -10,6 +10,8 @@ import {
   triageOutputSchema,
   clarifyOutputSchema,
   askOutputSchema,
+  specPlanOutputSchema,
+  taskPlanOutputSchema,
 } from '@relay/shared'
 import { buildPrompt, extractJson, SYSTEM_PROMPT, type Callsite } from './prompts'
 
@@ -146,9 +148,15 @@ export function createRealLLM(opts: RealLLMOptions = {}): LLMPort {
 
   async function call<T>(callsite: Callsite, input: unknown, schema: { parse(v: unknown): T }): Promise<T> {
     const started = Date.now()
-    const res = await run(cliArgs(model), buildPrompt(callsite, input), timeoutMs)
+    // `decomposeSpec` reads a whole tech spec and writes a whole tree: an order
+    // of magnitude more tokens both ways than any other callsite, and it
+    // routinely runs past the 60s default. Floored at 3 minutes rather than
+    // raising the global default, which would make a hung classification call
+    // hold a webhook open for three minutes too.
+    const budgetMs = callsite === 'decomposeSpec' ? Math.max(timeoutMs, 180_000) : timeoutMs
+    const res = await run(cliArgs(model), buildPrompt(callsite, input), budgetMs)
     if (res.timedOut) {
-      throw new Error(`claude CLI timed out after ${timeoutMs}ms on ${callsite}`)
+      throw new Error(`claude CLI timed out after ${budgetMs}ms on ${callsite}`)
     }
     if (res.code !== 0) {
       throw new Error(`claude CLI exited ${res.code} on ${callsite}: ${res.stderr.slice(0, 300)}`)
@@ -168,5 +176,10 @@ export function createRealLLM(opts: RealLLMOptions = {}): LLMPort {
     triageIncident: (i) => call('triageIncident', i, triageOutputSchema),
     clarify: (i) => call('clarify', i, clarifyOutputSchema),
     ask: (i) => call('ask', i, askOutputSchema),
+    decomposeSpec: (i) => call('decomposeSpec', i, specPlanOutputSchema),
+    // With `GITHUB_MODE=sim` this is the whole intelligence of an agent run:
+    // a real model reads the ticket and the sandbox's real file list and plans
+    // the change, and nothing is written to GitHub. See `agentwork/sim.ts`.
+    planTaskWork: (i) => call('planTaskWork', i, taskPlanOutputSchema),
   }
 }

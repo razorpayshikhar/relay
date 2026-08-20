@@ -30,6 +30,9 @@ export interface CodingAgentNarration {
 export interface CodingAgentRequest {
   /** Working directory the session runs in — always the sandbox checkout. */
   cwd: string
+  /** `owner/name` the run targets. Narration only — the guards, not this, are
+   * what keep a run inside the sandbox. */
+  repo?: string
   /** The task. Delivered over stdin, never argv (prompts exceed ARG_MAX). */
   prompt: string
   /** Prepended to Claude Code's own system prompt. */
@@ -41,11 +44,17 @@ export interface CodingAgentRequest {
   model?: string
   /**
    * The ticket, structured. The real adapter ignores it (the prompt already
-   * carries it); the sim adapter narrates and fabricates its diff from it, so a
-   * simulated run is specific to the ticket that was delegated rather than
-   * generic filler.
+   * carries it, and the session re-reads the ticket through MCP anyway); the
+   * **sim** adapter hands it to `LLMPort.planTaskWork` and narrates the plan
+   * that comes back, so a simulated run is the work *this* ticket needs rather
+   * than a script.
+   *
+   * `capsule` is the bounded, uuid-free context slice built by
+   * `apps/server/src/agent-run/capsule.ts` — state, team, project, people, and
+   * the last few notes on the ticket. It is what lets a real model reason about
+   * the ticket instead of guessing from its title.
    */
-  task?: { identifier: string; title: string; description?: string }
+  task?: { identifier: string; title: string; description?: string; capsule?: unknown }
   /** Hard wall-clock cap. On expiry the child is killed and `ok` is false. */
   timeoutMs: number
   maxBudgetUsd?: number

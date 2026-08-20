@@ -36,7 +36,21 @@ export const projectStatusEnum = pgEnum('project_status', [
   'completed',
   'canceled',
 ])
-export const workItemTypeEnum = pgEnum('work_item_type', ['issue', 'incident', 'dependency'])
+/**
+ * `epic`/`story`/`task` are the spec-decomposition hierarchy, added by
+ * migration rather than by repurposing `issue`: the type is what tells the
+ * orchestrator which rows are runnable leaves and which roll up from their
+ * children, and an `issue` that happens to have a parent is not the same thing.
+ * `parent_id` gives the tree; `link_kind`'s `blocks`/`blocked_by` give the DAG.
+ */
+export const workItemTypeEnum = pgEnum('work_item_type', [
+  'issue',
+  'incident',
+  'dependency',
+  'epic',
+  'story',
+  'task',
+])
 export const linkKindEnum = pgEnum('link_kind', [
   'pr',
   'slack_thread',
@@ -330,6 +344,113 @@ export const agentRuns = pgTable(
     oneLivePerItem: uniqueIndex('agent_runs_one_live_per_item')
       .on(t.workItemId)
       .where(sql`status = 'running'`),
+  }),
+)
+
+/**
+ * A tech spec, stored **once**.
+ *
+ * Every ticket the decomposition produces references this row through
+ * `work_items.source` and carries only the excerpt that matters to it — the
+ * alternative (copying the whole document into forty descriptions) makes the
+ * ledger unreadable, bloats every LLM prompt that later reads a ticket, and
+ * loses the fact that forty tickets came from one document.
+ *
+ * `hash` is sha256 of the normalized text, so re-importing the same document
+ * is recognised rather than duplicated.
+ */
+export const sourceDocuments = pgTable(
+  'source_documents',
+  {
+    id: uuid('id').primaryKey(),
+    title: text('title').notNull(),
+    /** 'paste' | 'file' | 'aidocs' — how the text reached Relay. */
+    kind: text('kind').notNull(),
+    /** File path, aidocs url/doc id, or '' for a paste. */
+    ref: text('ref').notNull().default(''),
+    text: text('text').notNull(),
+    hash: text('hash').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({ hashIdx: index('source_documents_hash_idx').on(t.hash) }),
+)
+
+/**
+ * A *proposed* Epic → Story → Task tree. The model writes here; nothing
+ * reaches `work_items` until a human accepts it (`spec.plan.accepted`), which
+ * is Relay's standing trust boundary — the model proposes, Relay executes.
+ */
+export const specPlans = pgTable(
+  'spec_plans',
+  {
+    id: uuid('id').primaryKey(),
+    sourceDocumentId: uuid('source_document_id').notNull(),
+    teamId: uuid('team_id').notNull(),
+    /** The zod-validated `SpecPlanOutput`, after excerpt verification. */
+    plan: jsonb('plan').notNull(),
+    /** 'proposed' | 'accepted' | 'discarded'. */
+    status: text('status').notNull().default('proposed'),
+    /** { epics, stories, tasks, edges } — shown as a count before you commit. */
+    counts: jsonb('counts').notNull().default({}),
+    /** Set on acceptance: the epic that got created. */
+    epicItemId: uuid('epic_item_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => ({ docIdx: index('spec_plans_document_idx').on(t.sourceDocumentId, t.createdAt) }),
+)
+
+/**
+ * One "finish this story" (or "finish this task") orchestration.
+ *
+ * The run holds the schedule; each individual task's work is a normal
+ * `agent_runs` row spawned by the existing runner, so one task = one branch =
+ * one PR and the four agent-run safety guards apply unchanged.
+ */
+export const planRuns = pgTable(
+  'plan_runs',
+  {
+    id: uuid('id').primaryKey(),
+    /** The story (or epic, or lone task) the human pressed Run on. */
+    rootItemId: uuid('root_item_id').notNull(),
+    specPlanId: uuid('spec_plan_id'),
+    /** 'running' | 'completed' | 'partial' | 'cancelled' | 'failed'. */
+    status: text('status').notNull().default('running'),
+    /** Max concurrent agent runs (RELAY_PLAN_CONCURRENCY, default 3). */
+    concurrency: integer('concurrency').notNull().default(3),
+    /** 'pr' | 'merged' — when a blocker counts as satisfied. See scheduler.ts. */
+    gate: text('gate').notNull().default('pr'),
+    requestedBy: text('requested_by').notNull().default(''),
+    reason: text('reason'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => ({
+    rootIdx: index('plan_runs_root_idx').on(t.rootItemId, t.startedAt),
+    oneLivePerRoot: uniqueIndex('plan_runs_one_live_per_root')
+      .on(t.rootItemId)
+      .where(sql`status = 'running'`),
+  }),
+)
+
+/** Per-task scheduling state inside a plan run. A row per child task. */
+export const planRunTasks = pgTable(
+  'plan_run_tasks',
+  {
+    planRunId: uuid('plan_run_id').notNull(),
+    workItemId: uuid('work_item_id').notNull(),
+    /** 'pending' | 'running' | 'done' | 'failed' | 'blocked'. */
+    status: text('status').notNull().default('pending'),
+    /** Work items that must be satisfied first (the DAG, materialised). */
+    blockers: jsonb('blockers').notNull().default([]),
+    agentRunId: uuid('agent_run_id'),
+    reason: text('reason'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: uniqueIndex('plan_run_tasks_pk').on(t.planRunId, t.workItemId),
+    itemIdx: index('plan_run_tasks_item_idx').on(t.workItemId),
   }),
 )
 

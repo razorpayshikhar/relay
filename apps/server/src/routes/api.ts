@@ -4,6 +4,7 @@ import { appendEvent, allocateIdentifier, orderBetween, trustScore, attentionSco
 import { newId } from '@relay/shared'
 import type { PipelineCtx } from '../bus'
 import { generateStandupOnDemand, postStandupToSlack } from '../pipelines/standup'
+import { loadInboxSubjects, loadAttentionDetail, type AttentionRow } from '../inbox/subjects'
 
 function currentUser(req: any): string {
   return (req.headers['x-relay-user'] as string) ?? 'ridham'
@@ -360,7 +361,36 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
         return { ...row, score: score.toFixed(1), score_components: components }
       })
       .sort((a, b) => Number(b.score) - Number(a.score) || (a.created_at < b.created_at ? 1 : -1))
-    return { items }
+
+    // What each decision is *about*, resolved from the rows the reducers already
+    // wrote (apps/server/src/inbox/subjects.ts). Without this the queue can only
+    // render `kind`, `title` and a free-form `context` blob — which is how the
+    // Inbox ended up offering Approve / Request changes on a code change with no
+    // PR, no issue, no file list and no way to look at any of it.
+    const subjects = await loadInboxSubjects(ctx.db, items as AttentionRow[])
+    return { items: items.map((i: any) => ({ ...i, subject: subjects.get(i.id) ?? { kind: 'other' } })) }
+  })
+
+  /** One decision, with the expensive half attached: the diff hunks for a review
+   * unit, the source Slack thread for a draft, the agent's own progress trail for
+   * a blocker/handoff. Fetched on demand when a card is expanded, so opening the
+   * Inbox stays one round trip. Read-only — actioning a decision still goes
+   * through the existing endpoints, unchanged. */
+  app.get('/api/attention/:id', async (req, reply) => {
+    const { id } = req.params as { id: string }
+    const rows = await ctx.db.execute(sql`select * from attention_items where id::text = ${id}`)
+    const row = rows.rows[0] as unknown as AttentionRow | undefined
+    if (!row) return reply.code(404).send({ error: 'not found' })
+    const subjects = await loadInboxSubjects(ctx.db, [row])
+    const subject = subjects.get(row.id) ?? { kind: 'other' as const }
+    const detail = await loadAttentionDetail(ctx.db, row, subject, {
+      githubMode: ctx.config.modes.github,
+      fetchThread: async (channel, ts) => {
+        const messages = await ctx.adapters.slack.fetchThread(channel, ts)
+        return messages.map((m) => ({ userId: m.userId, text: m.text, ts: m.ts }))
+      },
+    })
+    return { item: row, subject, detail }
   })
 
   app.post('/api/attention/:id/resolve', async (req) => {

@@ -13,6 +13,8 @@ import {
   triageOutputSchema,
   clarifyOutputSchema,
   askOutputSchema,
+  specPlanOutputSchema,
+  taskPlanOutputSchema,
 } from '@relay/shared'
 
 // This file lives at packages/adapters/src/llm/fixture.ts — repo root is 4 levels up.
@@ -110,6 +112,87 @@ function loadAskFixture(input: { question: string }): unknown {
   return JSON.parse(readFileSync(path, 'utf-8'))
 }
 
+/* ------------------------------------------------------------------ *
+ * `planTaskWork` fixture keys
+ *
+ * Same problem as `ask`, one step worse: the input carries the ticket's
+ * context capsule *and* the sandbox repo's live file list, so an input hash
+ * changes whenever either moves and a recorded key would never be hit twice.
+ *
+ * Plan fixtures are therefore keyed off the **ticket** — a readable slug file
+ * (`fixtures/llm/planTaskWork/chk-1-checkout-drop-off-on-3ds-redirect.json`)
+ * whose leading `TEAM-N` is the identifier and whose tail is the title. Both
+ * have to agree: the title must still overlap (the same ≥60% rule `ask` uses),
+ * so a recycled identifier cannot serve a plan for a completely different
+ * ticket — the exact failure this whole change exists to remove.
+ *
+ * Unlike `ask`, load and record hash the *same* reduced key
+ * (`{ticket:{identifier,title}}`), so `RECORD_FIXTURES=1` writes a file the
+ * loader will actually find.
+ * ------------------------------------------------------------------ */
+
+interface PlanTicket {
+  identifier?: string
+  title?: string
+}
+
+/** The key both the loader and the recorder hash. Deliberately excludes the
+ * capsule and the repo listing — see the note above. */
+function planKey(input: { ticket?: PlanTicket }): { ticket: { identifier: string; title: string } } {
+  return { ticket: { identifier: input.ticket?.identifier ?? '', title: input.ticket?.title ?? '' } }
+}
+
+/** `pay-1-webhook-retries-drop` → `{ identifier: 'PAY-1', tokens: [...] }`.
+ * A slug with no `TEAM-N` prefix is matched on its title tokens alone. */
+export function splitPlanSlug(slug: string): { identifier: string; tokens: string[] } {
+  const m = /^([a-z]+-\d+)-(.+)$/.exec(slug)
+  const rest = m ? m[2]! : slug
+  return {
+    identifier: m ? m[1]!.toUpperCase() : '',
+    tokens: rest.split('-').filter((t) => t.length > 0 && !STOPWORDS.has(t)),
+  }
+}
+
+/**
+ * Picks the plan fixture for a ticket. Requires ≥60% of the *fixture's* title
+ * tokens to appear in the asked title — an identifier match alone is never
+ * enough — then prefers a matching identifier, then a better ratio, then more
+ * hits, then alphabetical order. Deterministic, and returns `null` rather than
+ * reaching for a near-miss.
+ */
+export function matchTaskPlanFixture(identifier: string, title: string, slugs: string[]): string | null {
+  const asked = new Set(questionTokens(title))
+  const wanted = identifier.trim().toUpperCase()
+  let best: { slug: string; sameId: boolean; ratio: number; hits: number } | null = null
+  for (const slug of [...slugs].sort()) {
+    const { identifier: slugId, tokens } = splitPlanSlug(slug)
+    if (tokens.length === 0) continue
+    const hits = tokens.filter((t) => asked.has(t)).length
+    const ratio = hits / tokens.length
+    if (ratio < 0.6) continue
+    const sameId = slugId !== '' && slugId === wanted
+    const better =
+      !best ||
+      (sameId && !best.sameId) ||
+      (sameId === best.sameId && (ratio > best.ratio || (ratio === best.ratio && hits > best.hits)))
+    if (better) best = { slug, sameId, ratio, hits }
+  }
+  return best?.slug ?? null
+}
+
+function loadTaskPlanFixture(input: { ticket?: PlanTicket }): unknown {
+  const dir = join(FIXTURES_ROOT, 'planTaskWork')
+  const hash = createHash('sha256').update(canonicalize(planKey(input))).digest('hex')
+  const keyed = join(dir, `${hash}.json`)
+  if (existsSync(keyed)) return JSON.parse(readFileSync(keyed, 'utf-8'))
+  const slug = matchTaskPlanFixture(input.ticket?.identifier ?? '', input.ticket?.title ?? '', listSlugs(dir))
+  const path = slug ? join(dir, `${slug}.json`) : join(dir, 'default.json')
+  if (!existsSync(path)) {
+    throw new Error(`no fixture for planTaskWork (looked for ${keyed}, a ticket match, and default.json)`)
+  }
+  return JSON.parse(readFileSync(path, 'utf-8'))
+}
+
 function recordFixture(callsite: string, input: unknown, output: unknown): void {
   if (process.env.RECORD_FIXTURES !== '1') return
   const dir = join(FIXTURES_ROOT, callsite)
@@ -151,12 +234,29 @@ export function createFixtureLLM(): LLMPort {
     async clarify(i) {
       return call('clarify', i, clarifyOutputSchema)
     },
+    async decomposeSpec(i) {
+      // Input-hashed like the other pipeline callsites, so a fixture recorded
+      // from a real run replays byte-for-byte. `default.json` is the honest
+      // fallback for a document sim mode has never seen — it says so in the
+      // plan's own notes rather than inventing a confident-looking tree.
+      return call('decomposeSpec', i, specPlanOutputSchema)
+    },
     async ask(i) {
       // Question-keyed rather than input-keyed — see the note above
       // `questionTokens`. Still zod-validated and still deterministic.
       const raw = loadAskFixture(i)
       const parsed = askOutputSchema.parse(raw)
       recordFixture('ask', { question: i.question }, raw)
+      return parsed
+    },
+    async planTaskWork(i) {
+      // Ticket-keyed — see the note above `splitPlanSlug`. One authored plan
+      // per seeded ticket, so different tickets visibly produce different work,
+      // and `default.json` for a ticket sim mode has never seen: it sets
+      // `generic` and says so, rather than confidently naming files.
+      const raw = loadTaskPlanFixture(i)
+      const parsed = taskPlanOutputSchema.parse(raw)
+      recordFixture('planTaskWork', planKey(i), raw)
       return parsed
     },
   }

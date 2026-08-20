@@ -67,6 +67,15 @@ export const KEYMAP: KeyBinding[] = [
   { id: 'list.extendUp', keys: ['shift+up'], description: 'Extend selection up', category: 'List' },
   { id: 'list.peek', keys: ['space'], description: 'Peek', category: 'List' },
   { id: 'list.open', keys: ['enter', 'o'], description: 'Open', category: 'List' },
+
+  // The Inbox reuses the List bindings for moving (`j`/`k`), for expanding the
+  // focused decision (`space`, the same "look at it without leaving" gesture as
+  // peek) and for opening the issue behind it (`enter`/`o`) — scopes give one
+  // key one meaning per screen, so nothing new is invented for those. Only the
+  // two verdicts need keys of their own; `y`/`n` were free in the whole table.
+  { id: 'inbox.approve', keys: ['y'], description: 'Approve the focused decision', category: 'Inbox' },
+  { id: 'inbox.reject', keys: ['n'], description: 'Send the focused decision back', category: 'Inbox' },
+  { id: 'inbox.openPr', keys: ['shift+o'], description: 'Open the pull request on GitHub', category: 'Inbox' },
 ]
 
 /** Prefix keys are derived from the table itself (any first word of a

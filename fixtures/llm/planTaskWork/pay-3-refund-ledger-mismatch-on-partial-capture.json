@@ -1,0 +1,57 @@
+{
+  "approach": "Reconciliation nets a capture and its refund as two independent entries, so the uncaptured remainder is never released and the ledger reads short. The fix is one netted entry per payment, not two.",
+  "steps": [
+    {
+      "note": "Read the capsule: a partial capture followed by a full refund leaves the ledger short by the uncaptured amount, and rishav's note says reconciliation has to net the capture and the refund in one entry.",
+      "pct": 20
+    },
+    {
+      "note": "src/payments/capture.ts validates a capture but records nothing \u2014 there is no ledger in this repo, which is why the netting has nowhere to happen. Adding src/payments/ledger.ts as the single place a payment's entries are reconciled.",
+      "pct": 34
+    },
+    {
+      "note": "Wrote src/payments/ledger.ts: netEntries() folds a payment's capture and refund events into one entry and releases the uncaptured remainder, so a 600-of-1000 capture refunded in full nets to zero rather than -400.",
+      "pct": 54
+    },
+    {
+      "note": "Exported netEntries and the LedgerEntry type from src/index.ts.",
+      "pct": 68
+    },
+    {
+      "note": "Added test/ledger.test.ts with the exact case from the ticket \u2014 partial capture, full refund \u2014 plus the multi-capture case and an over-refund which must throw rather than net negative. npm test is green.",
+      "pct": 84
+    },
+    {
+      "note": "This touches money movement (src/payments/**), which policy/risk.yaml buckets as needs_human, so I am flagging it for a second pair of eyes rather than calling it done.",
+      "pct": 90
+    }
+  ],
+  "files": [
+    {
+      "path": "src/payments/ledger.ts",
+      "why": "new: the one place a payment's entries are netted",
+      "patch": "@@ -0,0 +1,46 @@\n+/** Ledger reconciliation. PAY-3: a partial capture followed by a full refund\n+ * used to produce two independent entries, so the uncaptured remainder was\n+ * never released and the ledger read short by that amount. */\n+\n+export type MovementKind = 'authorized' | 'captured' | 'refunded'\n+\n+export interface Movement {\n+  paymentId: string\n+  kind: MovementKind\n+  amountMinor: number\n+}\n+\n+export interface LedgerEntry {\n+  paymentId: string\n+  authorizedMinor: number\n+  capturedMinor: number\n+  refundedMinor: number\n+  /** Still owed to the merchant. Zero once a capture is fully refunded. */\n+  netMinor: number\n+  /** Authorization released back to the payer, i.e. never captured. */\n+  releasedMinor: number\n+}\n+\n+export class LedgerError extends Error {}\n+\n+/** Folds every movement on one payment into a single netted entry. */\n+export function netEntries(movements: Movement[]): LedgerEntry {\n+  const paymentId = movements[0]?.paymentId ?? ''\n+  if (movements.some((m) => m.paymentId !== paymentId)) {\n+    throw new LedgerError('netEntries takes the movements of exactly one payment')\n+  }\n+  const sum = (kind: MovementKind): number =>\n+    movements.filter((m) => m.kind === kind).reduce((t, m) => t + m.amountMinor, 0)\n+\n+  const authorizedMinor = sum('authorized')\n+  const capturedMinor = sum('captured')\n+  const refundedMinor = sum('refunded')\n+  if (refundedMinor > capturedMinor) {\n+    throw new LedgerError('refunded more than was captured')\n+  }\n+  return {\n+    paymentId,\n+    authorizedMinor,\n+    capturedMinor,\n+    refundedMinor,\n+    netMinor: capturedMinor - refundedMinor,\n+    releasedMinor: authorizedMinor - capturedMinor,\n+  }\n+}\n"
+    },
+    {
+      "path": "src/index.ts",
+      "why": "reconciliation is part of the package's surface",
+      "patch": "@@ -1,4 +1,5 @@\n export * from './retry'\n export * from './webhook'\n export { sign, verify } from './auth/signature'\n export { validateCapture, CaptureError, type Capture } from './payments/capture'\n+export { netEntries, LedgerError, type LedgerEntry, type Movement } from './payments/ledger'\n"
+    },
+    {
+      "path": "test/ledger.test.ts",
+      "why": "the ticket's exact scenario, pinned",
+      "patch": "@@ -0,0 +1,38 @@\n+import { describe, expect, it } from 'vitest'\n+import { LedgerError, netEntries, type Movement } from '../src/payments/ledger'\n+\n+const m = (kind: Movement['kind'], amountMinor: number): Movement => ({ paymentId: 'pay_1', kind, amountMinor })\n+\n+describe('netEntries (PAY-3)', () => {\n+  it('nets a partial capture and its full refund to zero, releasing the remainder', () => {\n+    const entry = netEntries([m('authorized', 1000), m('captured', 600), m('refunded', 600)])\n+    expect(entry.netMinor).toBe(0)\n+    expect(entry.releasedMinor).toBe(400)\n+  })\n+\n+  it('nets several captures on one authorization', () => {\n+    const entry = netEntries([m('authorized', 1000), m('captured', 400), m('captured', 300), m('refunded', 400)])\n+    expect(entry.netMinor).toBe(300)\n+    expect(entry.releasedMinor).toBe(300)\n+  })\n+\n+  it('refuses to net a refund larger than the capture', () => {\n+    expect(() => netEntries([m('authorized', 1000), m('captured', 200), m('refunded', 500)])).toThrow(LedgerError)\n+  })\n+\n+  it('refuses movements from more than one payment', () => {\n+    expect(() =>\n+      netEntries([m('captured', 100), { paymentId: 'pay_2', kind: 'refunded', amountMinor: 50 }]),\n+    ).toThrow(LedgerError)\n+  })\n+})\n"
+    },
+    {
+      "path": "README.md",
+      "why": "the layout table should name the new module",
+      "patch": "@@ -14,6 +14,7 @@\n | `src/auth/signature.ts`  | HMAC signing/verification         | `needs_human`      |\n | `src/payments/capture.ts`| Capture validation                | `needs_human`      |\n+| `src/payments/ledger.ts` | Capture/refund reconciliation     | `needs_human`      |\n | `test/retry.test.ts`     | Vitest unit tests                 | `agent_review`     |\n"
+    }
+  ],
+  "summary": "Implements **PAY-3** \u2014 refund ledger mismatch on partial capture.\n\n- `src/payments/ledger.ts` \u2014 new: `netEntries()` folds a payment's movements into one entry, so a 600-of-1000 capture refunded in full nets to zero and releases the uncaptured 400\n- `src/index.ts` \u2014 export the reconciliation surface\n- `test/ledger.test.ts` \u2014 the ticket's scenario, multi-capture, over-refund, and cross-payment guard\n- `README.md` \u2014 layout table\n\nThis is money movement. `src/payments/**` is a `needs_human` path \u2014 please review the netting rules before this lands.",
+  "generic": false,
+  "notes": [
+    "Netting is computed from movements rather than stored, so this fixes reconciliation without a migration.",
+    "Whether an over-refund should throw or clamp is a product call \u2014 I chose to throw, which is the safer default but may not be what ops wants."
+  ]
+}

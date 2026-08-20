@@ -16,7 +16,8 @@ export async function rebuild(databaseUrl: string): Promise<{ replayed: number }
     truncate table
       work_items, work_item_labels, links, prs, review_units, drafts,
       agent_sessions, agent_runs, capability_events, activities, comments,
-      attention_items, standups
+      attention_items, standups,
+      source_documents, spec_plans, plan_runs, plan_run_tasks
     cascade
   `)
   // users/teams/workflow_states/projects/labels/agents/deploys are reference
