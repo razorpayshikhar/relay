@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import {
   pgTable,
   pgEnum,
@@ -269,6 +270,68 @@ export const agentSessions = pgTable('agent_sessions', {
   lastActivityAt: timestamp('last_activity_at', { withTimezone: true }).notNull(),
   endedAt: timestamp('ended_at', { withTimezone: true }),
 })
+
+export const agentRunStatusEnum = pgEnum('agent_run_status', [
+  'running',
+  'committed',
+  'pushed',
+  'pr_opened',
+  'failed',
+])
+
+/**
+ * One autonomous coding-agent run: Relay spawned a real headless session, it
+ * worked in the sandbox checkout, and Relay committed / pushed / opened the PR
+ * on its behalf.
+ *
+ * Purely derived — every column is written by the `agent.run.*` reducer
+ * (packages/core/src/reducers/agent-run.ts) from the event log, never by a route
+ * or an adapter. `oneLivePerItem` is the concurrency guard: a partial unique
+ * index means "two live runs on the same issue" fails inside the reducer's
+ * transaction, so the `spawned` append rolls back instead of racing.
+ */
+export const agentRuns = pgTable(
+  'agent_runs',
+  {
+    id: uuid('id').primaryKey(),
+    workItemId: uuid('work_item_id').notNull(),
+    agentId: uuid('agent_id').notNull(),
+    status: agentRunStatusEnum('status').notNull().default('running'),
+    /** Last stage reached — mirrors the `agent.run.<stage>` event type. */
+    stage: text('stage').notNull().default('spawned'),
+    /** 'simulated' | 'local' | 'pr' — see agent-run/guards.ts. */
+    autonomy: text('autonomy').notNull(),
+    /** 'sim' | 'real' — which GitHub adapter was behind the run. */
+    mode: text('mode').notNull(),
+    repo: text('repo').notNull(),
+    branch: text('branch').notNull(),
+    baseBranch: text('base_branch').notNull().default('main'),
+    cwd: text('cwd').notNull().default(''),
+    /** True when the autonomy gate stopped the run at a local commit. */
+    held: boolean('held').notNull().default(false),
+    commitSha: text('commit_sha'),
+    /** Files committed, or (when held) the files that would have been pushed. */
+    files: jsonb('files').notNull().default([]),
+    skipped: jsonb('skipped').notNull().default([]),
+    prNumber: integer('pr_number'),
+    prUrl: text('pr_url'),
+    /** Append-only narration: [{ at, kind, note, pct }]. */
+    progress: jsonb('progress').notNull().default([]),
+    summary: text('summary'),
+    /** Failure reason, verbatim, including 'cancelled' and timeout text. */
+    reason: text('reason'),
+    costUsd: numeric('cost_usd'),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (t) => ({
+    workItemIdx: index('agent_runs_work_item_idx').on(t.workItemId, t.startedAt),
+    oneLivePerItem: uniqueIndex('agent_runs_one_live_per_item')
+      .on(t.workItemId)
+      .where(sql`status = 'running'`),
+  }),
+)
 
 export const capabilityEvents = pgTable('capability_events', {
   id: uuid('id').primaryKey(),

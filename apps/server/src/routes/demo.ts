@@ -62,7 +62,7 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: PipelineCtx) {
   app.post('/api/demo/reset', async () => {
     await ctx.db.execute(sql`truncate table
       events, work_items, work_item_labels, links, prs, review_units, drafts,
-      agent_sessions, capability_events, activities, comments,
+      agent_sessions, agent_runs, capability_events, activities, comments,
       attention_items, standups, sim_state cascade`)
     return { ok: true }
   })

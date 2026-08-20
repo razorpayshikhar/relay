@@ -1,14 +1,19 @@
 # Pointing a real Claude Code session at Relay
 
-Relay's primary API is MCP; the UI is the supervision layer. This is the runbook
-for the loop where a **human** opens Claude Code in a sandbox repo, the session
-sees its assigned Relay work, does the work under the human's normal approval
-flow, and reports progress back into Relay — after which Relay's own pipelines
-(real LLM, real GitHub) close the loop.
+Relay's primary API is MCP; the UI is the supervision layer. There are two ways a
+Claude Code session works a Relay ticket, and both end in the same place — a real
+PR that Relay's own pipelines decompose:
 
-Nothing here runs an agent unattended, and nothing here changes Claude Code's
-permission behaviour. Relay hands you a command; you run it and approve each
-action yourself.
+| | **Run it** (the headline path) | **Drive it yourself** |
+|---|---|---|
+| who spawns the session | Relay's server, headless | you, in your terminal |
+| approvals | none — unattended, bounded by four guards | you approve every action |
+| git + PR | Relay does it, behind the guards | you do it |
+| where | the UI's **Run it** control, or `POST /api/items/:id/agent-run` | the command the UI prints |
+
+**§6 is the autonomous path.** §§1-5 below are the interactive one, and the MCP
+setup they describe is shared — the autonomous run attaches the *same*
+`.mcp.json` to the session it spawns.
 
 ---
 
@@ -145,9 +150,9 @@ pnpm --filter @relay/web dev               # :5173
 
 Then:
 
-1. **Delegate.** Open a ticket in Relay → right rail → **Agent handoff** →
-   *Delegate to Claude Code*. (Or the `/demo` panel's "Delegate to Claude Code"
-   card, which takes a `TEAM-N` identifier.)
+1. **Delegate.** Open a ticket in Relay → right rail → **Hand to a session** →
+   *Or drive it yourself*. (Or the `/demo` panel's card, which takes a `TEAM-N`
+   identifier.)
    Relay sets `delegate = claude-code`, appends `ui.item.delegated`, and shows a
    copyable command. The assignee is untouched — still the human.
 

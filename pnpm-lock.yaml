@@ -42,6 +42,9 @@ importers:
       '@relay/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@relay/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
       '@relay/shared':
         specifier: workspace:*
         version: link:../../packages/shared

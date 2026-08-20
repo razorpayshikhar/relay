@@ -1150,3 +1150,261 @@ runs `slack:smoke` with their own values:
 - **Slash commands and interactive acks are translated but not handled.**
   `slack.interactive` is appended (as it always was); nothing consumes it yet,
   and Socket Mode's `accepts_response_payload` path is not used.
+
+---
+
+## Autonomous agent runs — one click in the UI produces a real PR (2026-08-20)
+
+The gap this closes, in the user's words: *"I do not think there is anything AI
+in built that I can use. Like ye we have the UI, but what are we even
+achieving."* They were right about one thing specifically —
+`DelegateToClaudeCode.tsx` set a delegate and then **handed the human a command
+to paste into a terminal**. Its own comment said "Relay never spawns a coding
+agent itself." From inside the app, no AI ever did anything.
+
+Now clicking **Run it** on an issue makes Relay's *server* spawn a real headless
+Claude Code session with Relay's own MCP server attached, let it work in the
+sandbox checkout, then commit, push and open a pull request on its behalf — and
+Relay's existing ingester picks up its own PR, F3 decomposes it, and a decision
+card lands in the Inbox. The loop closes on itself.
+
+Almost every piece already existed. What was missing was the spawn plus the
+git/PR automation, so that is what was built; nothing was reimplemented.
+
+### The flow
+
+| # | step | who |
+|---|------|-----|
+| 1 | `POST /api/items/:id/agent-run` — delegates (delegate = agent, assignee stays the human) and admits the run | the UI's Run control |
+| 2 | guards run, `agent.run.spawned` appended, response returns immediately | runner |
+| 3 | `git checkout -B relay/<TEAM-N>-<slug> origin/<default>` | `GitPort` |
+| 4 | **a real `claude -p` session** with `--mcp-config … --strict-mcp-config`; it calls `get_work_item`, edits files, runs tests, and narrates back through `update_progress` | `CodingAgentPort` |
+| 5 | commit the enumerated changed paths (never `git add -A`) → `agent.run.committed` | `GitPort` |
+| 6 | **autonomy gate** — stop here and report what it *would* have pushed, or continue | guards |
+| 7 | push → `agent.run.pushed`; open the PR → `agent.run.pr_opened` | `GitPort` / `PullRequestPort` |
+| 8 | append `github.pr.opened` under the **poller's own dedupe key** → the existing F3 pipeline → review units + Inbox card | runner, then untouched existing code |
+
+### One runner, adapters behind it
+
+`apps/server/src/agent-run/runner.ts` is the only state machine. Sim and real
+differ only in three ports (`packages/adapters/src/agentwork/`), switched by the
+same `GITHUB_MODE` that already switches the review surface:
+
+| port | sim | real |
+|---|---|---|
+| `CodingAgentPort` | a scripted session that narrates through the *real* MCP `update_progress` tool and hands over a deterministic diff | `claude -p --output-format stream-json` with Relay's MCP attached |
+| `GitPort` | no working tree; sha is a hash of the diff; `push` is a no-op | the `git` CLI in the sandbox checkout |
+| `PullRequestPort` | writes a `github_pr` row into `sim_state`, which is exactly where the existing sim `GitHubPort.getPR` reads from | `POST /repos/:repo/pulls` |
+
+Consequences worth stating:
+
+- **`GITHUB_MODE=sim` (the default, zero credentials) runs the whole thing.** It
+  emits the same event sequence, the same live Provenance narration, and ends at
+  a simulated PR the existing sim GitHub path decomposes. The demo is runnable on
+  a plane.
+- **Relay ingesting its own PR is not a second ingest path.** The runner appends
+  the event `prEventInput()` builds for the webhook route and the poller, under
+  `pollDedupeKey(repo, n, 'opened')`. Verified live: after the real run the poller
+  ticked for minutes and emitted nothing — exactly one `github.pr.opened` for
+  PR #2, and no spurious `synchronize` (the poller compares
+  `payload->>'headSha'`). The event log stays the only cursor.
+- **The three ports are deliberately *not* on `GitHubPort`.** That port is the
+  inbound review surface pipelines use, with a test pinning its sim/real method
+  parity. Opening a PR is a different capability with a different blast radius and
+  its own gate.
+- The sim session's diff mirrors what the first real agent run in this repo
+  actually did, including one out-of-scope touch under `src/auth/**` — so a sim
+  run still produces a mixed verdict set and a real Inbox card, rather than
+  pretending an agent is tidier than it is.
+
+### The four safety guards (`apps/server/src/agent-run/guards.ts`)
+
+Pure functions, individually tested, and called **twice** — once before the
+session, once immediately before the push, because a session can run for fifteen
+minutes and config can change underneath it.
+
+1. **Sandbox repo only.** The target is what `git remote get-url origin` says,
+   not what config claims. Hard-fails if the owner is `razorpay` (case- and
+   form-insensitive: URL, ssh, `.git`), if the target isn't the configured
+   `RELAY_SANDBOX_REPO`, or if the repo is malformed. In real mode `GITHUB_REPO`
+   is checked too — a PR opened in one repo and ingested from another is a
+   misconfiguration, and that is exactly when a silent fallback is most
+   dangerous. `resolveSandboxRepo()` additionally **refuses to inherit a
+   razorpay-owned `GITHUB_REPO`**, whose dev default is `razorpay/pg-router`.
+2. **Never push a default branch.** The branch is *computed*
+   (`relay/<TEAM-N>-<slug>`), never supplied. Refused if it resolves to
+   main/master/trunk/develop/production/…, to the repo's actual default branch,
+   or to a malformed ref (`-x`, `a..b`, `relay/main`, whitespace). The identifier
+   stays in the name because `extractRefs()` reads the head branch to link the PR
+   back to the ticket.
+3. **The push+PR autonomy gate.** `pr` requires **both** `GITHUB_MODE=real` and
+   `RELAY_AGENT_AUTONOMY=pr`, spelled exactly. Real mode without the flag →
+   `local`: spawn, work, commit locally, then stop and report `wouldPush`
+   (`{repo, branch, base}`) in the event and in the panel. Sim mode →
+   `simulated`, **flag or no flag**, so a stray click during a sim-mode demo
+   cannot reach GitHub — the adapters behind the runner write to `sim_state`, not
+   the network.
+4. **Everything is event-sourced.** Six new types
+   (`agent.run.spawned|progress|committed|pushed|pr_opened|failed`), added to the
+   catalog in `packages/shared/src/events.ts` (`agentRunStageValues`,
+   `agentRunEventTypes`, plus an `agent_run` touched kind). The `agent_runs` table
+   is written *only* by `packages/core/src/reducers/agent-run.ts`; the runner
+   never touches derived state and the reducer never calls an adapter. There is a
+   test that truncates `agent_runs`, replays the log, and asserts the run's final
+   status/PR/sha/files/progress come back byte-identical.
+
+Tests: `apps/server/test/agent-run-guards.test.ts` (18, the guards as pure
+functions) and `apps/server/test/agent-run.test.ts` (20, the guards again at
+runner level against a real Postgres — a hostile `origin` remote, a mismatched
+sandbox, a razorpay `GITHUB_REPO`, a default-branch collision *discovered only
+after the session*, the gate in all three states, and the replay).
+
+### Timeouts, cancellation, concurrency
+
+- **Hard wall-clock cap in the runner**, not only in the adapter, so it holds
+  whatever is behind the port and also covers the git and PR steps —
+  `RELAY_AGENT_TIMEOUT_MS`, default 15 min. The real adapter additionally
+  SIGTERMs then SIGKILLs the child, because a process that ignores an abort still
+  has to die. A test proves the cap fires against a session that ignores the
+  abort entirely, and that the reason reads `timed out after …`, not `cancelled`.
+- **Killable from the UI.** `POST /api/agent-runs/:id/cancel` aborts the child;
+  the runner's catch turns that into `agent.run.failed` with reason `cancelled`.
+  If this process no longer owns the run (server restarted), the route emits the
+  event itself, so a row never sticks on `running`.
+- **One live run per issue**, enforced by a *partial unique index*
+  (`agent_runs_one_live_per_item … where status = 'running'`) rather than a racy
+  pre-check: the second `spawned` append fails inside the reducer's transaction
+  and the route answers 409.
+- **Orphan reaping at boot** (`reapOrphanRuns`): a run still `running` after a
+  restart is closed out with a real `failed` event — otherwise it would also block
+  the concurrency guard forever.
+
+### Verified by doing it
+
+**Sim mode, in a browser** (`:4000` + `:5173`, screenshots taken at each step):
+clicked **Run it** on PAY-3 → the rail switched to `Running… / Cancel`, `WORKING
+75%` with the hairline meter, and the Provenance feed filled in **live over WS**
+with `run.spawned`, then `progress.posted · Picked up PAY-3 · 10%` → `30%` →
+`55%` → `75%` → `88%`, every line attributed to *Claude Code* with the indigo
+delegate edge. Then `PULL REQUEST OPEN 100%`, the issue auto-transitioned to **In
+Review** with the gold **NEEDS A HUMAN** flag, **4 review units** rendered on the
+thread (docs → auto cleared, tests → agent review, auth ×2 → needs human), and
+switching the user to `ridham` (the PAY lead) showed **2 decision cards in the
+Inbox**. Cancel was verified separately on PLT-1: `STOPPED · cancelled`, Run
+control restored, `run.failed · cancelled` in the feed.
+
+**Real mode, end to end — a real pull request:**
+**https://github.com/razorpayshikhar/relay-agent-sandbox/pull/2**
+
+Server booted with `GITHUB_MODE=real LLM_MODE=real RELAY_AGENT_AUTONOMY=pr`. One
+`POST /api/items/PAY-5/agent-run` produced, unattended: a real `claude` session
+that called `mcp__relay__get_work_item` and `mcp__relay__update_progress`, read
+and grepped the repo, edited `src/payments/capture.ts`, wrote
+`test/capture.test.ts` (39 lines), ran the suite, and reported back — then Relay
+committed `8407a803`, pushed `relay/PAY-5-capture-validation-lets-a-partia`, and
+opened PR #2 titled `PAY-5: Capture validation lets a partial capture exceed the
+authorized amount` against `main`. The ingest event then drove F3 → `payments`
+(needs_human) + `tests` (agent_review) review units → an Inbox card for the PAY
+lead. The real session's own words are in PAY-5's Provenance feed:
+
+```
+run.spawned · relay/PAY-5-capture-validation-lets-a-partia · pr
+progress.posted · Read ticket context. Plan: inspect src/payments/capture.ts, add a
+  guard rejecting captures where amount exceeds (authorized - already captured)…
+progress.posted · Fixed: validateCapture now checks amount against (authorized -
+  alreadyCaptured) instead of just authorized. Added test/capture.test.ts covering
+  partial-capture overflow, exact-exhaustion, and existing edge cases. · 100%
+run.committed · 8407a803 · src/payments/capture.ts, test/capture.test.ts
+run.pr_opened · razorpayshikhar/relay-agent-sandbox#2
+```
+
+### Two fixes the verification forced
+
+- **The WS bridge could not see cross-process writes.** `onCommitted`
+  (packages/core) only fires for in-process appends, and a spawned session's
+  `update_progress` calls go through the **stdio MCP server, a different
+  process**. So the headline claim — an agent's progress landing live in the
+  Provenance feed — would in real mode have waited on the UI's 15s fallback poll.
+  Fixed by adding `onBusEvent()` to `bus.ts` (the LISTEN/NOTIFY path already
+  fetches the full row) and subscribing `ws.ts` to both, deduped by `seq`. This
+  closes the gap flagged in the Phase 2 deviations above.
+- **`apps/server/scripts/reset.ts` did not truncate `agent_runs`.** A reset would
+  have left stale `running` rows that block the concurrency guard forever. Added
+  there and in `rebuild.ts`, `testing.ts` and `/api/demo/reset`.
+
+### Deviations / notes
+
+- **`--setting-sources ''` on the spawned session, established empirically.** A
+  probe run without it loaded five of this machine's plugins and fired
+  `SessionStart` hooks before touching the ticket — a cost hazard and a
+  correctness one (an installed "mandatory skill" can redirect the session away
+  from the work). The real LLM adapter already does this for the same reason.
+  `--bare` was rejected: it forces `ANTHROPIC_API_KEY`-only auth, and this
+  machine authenticates via the CLI's own OAuth.
+- **`--permission-mode acceptEdits` + an explicit `--allowedTools` allowlist**
+  (`Read,Edit,Write,MultiEdit,Glob,Grep,TodoWrite,Bash,mcp__relay`), both
+  env-overridable. `--dangerously-skip-permissions` is *not* used and there is a
+  test asserting the argv never contains it. Verified live that MCP tool calls are
+  auto-approved under this combination (`permission_denials: []`). The session is
+  told, in the prompt and by the allowlist, **not to run git** — Relay does the
+  branching/committing/pushing itself, behind guards 1-3, so a session cannot
+  route around them.
+- **`git add -A` is not used.** Paths are enumerated from `git status --porcelain`
+  and filtered through `EXCLUDED_FROM_COMMIT` (`tmp/`, `node_modules/`, `.env*`,
+  `*.log`, `.claude/`, `dist/`, `coverage/`), and what was left out is recorded in
+  the `committed` event. This is the lesson from the first real agent run in this
+  repo, which swept a stray `tmp/slit_logs.jsonl` into its commit — the LLM drift
+  check is what caught it. There is a test using that exact filename.
+- **`push --force-with-lease` on a re-run**, and `createPR` reuses the open PR on
+  GitHub's 422 "already exists". Safe by construction: guard 2 has already refused
+  anything resolving to a default/protected branch, so a force here can only touch
+  a `relay/*` branch.
+- **The old copy-the-command path is kept**, behind a quiet `Or drive it yourself`
+  affordance, and `POST /api/items/:id/delegate-to-claude-code` is unchanged (its
+  9 tests still pass, including the one asserting the printed command contains no
+  `--dangerously-*`/`-p`). It is no longer the primary path.
+- **`DelegateToClaudeCode.tsx` was still on the retired Linear skin** —
+  `var(--border-default)`, `borderRadius: 6`, `var(--red)`. Rebuilt in Atelier:
+  `--rule`/`--ink`/`--flag`, `var(--radius)`, `btn btn-primary btn-small` and
+  `btn-quiet`, tracked micro-labels, a 2px hairline meter instead of a rounded
+  progress bar, delegate-authored narration carrying the indigo edge.
+- **`RELAY_SANDBOX_DIR` is now `~`-expanded** (`expandHome` in `config.ts`).
+  `.env.example` documents it with a `~`, which a shell expands but `spawn`'s
+  `cwd` does not — an unexpanded value would fail every run with an opaque ENOENT.
+- **`apps/server` now depends on `@relay/mcp`**, so the runner narrates by calling
+  the *same* `updateProgress` tool function a real session calls over stdio,
+  rather than hand-rolling a second `mcp.progress.updated` emitter. That is what
+  makes the sim run's Provenance feed indistinguishable from a real one.
+- **`agent.run.pr_opened` deliberately inserts no `links` row.** The
+  `github.pr.opened` reducer owns PR→ticket linking for every trigger; doing it in
+  both showed the ticket the same PR twice (caught live, fixed).
+- **What could not be verified.** The **real PR comment** F3 posts was claimed by
+  a *second* Relay server running against the same database in this session (a
+  colleague agent's sim-mode dev server on `:4000`, while the real-mode one ran on
+  `:4010`). `claimOnce` correctly let exactly one process perform the side effect —
+  and the sim one won, so the analysis comment landed in `sim_state` rather than on
+  PR #2. That is an artifact of two buses on one database, not a code path: the
+  real `upsertComment` is untouched and was verified live in the previous session.
+  Same cause for the duplicated review units / Inbox cards on PAY-3 and PAY-5 —
+  both servers dispatched the one ingest event. With a single server, don't expect
+  either.
+- **`pnpm verify` is green: 338 tests** across 8 packages, 0 type errors (was 153
+  before this and the concurrent Ask/Slack work). This feature adds 58:
+  18 guard, 20 runner/route, 20 agentwork adapter.
+
+**Commands to know:**
+
+```bash
+# sim (default, no credentials) — Run it works out of the box
+pnpm --filter @relay/server dev
+
+# real, autonomous, opens a real PR
+GITHUB_MODE=real LLM_MODE=real RELAY_AGENT_AUTONOMY=pr \
+GITHUB_REPO=razorpayshikhar/relay-agent-sandbox \
+RELAY_SANDBOX_REPO=razorpayshikhar/relay-agent-sandbox \
+RELAY_SANDBOX_DIR=~/code/relay-agent-sandbox \
+  pnpm --filter @relay/server dev
+
+# real, but hold at a local commit and report what it would have pushed
+GITHUB_MODE=real LLM_MODE=real GITHUB_REPO=… pnpm --filter @relay/server dev
+```

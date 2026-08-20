@@ -412,10 +412,11 @@ export function DemoPanel() {
       </div>
 
       <div style={{ marginTop: 44 }}>
-        <Band label="Hand a thread to a session" note="Relay never launches the agent itself" />
+        <Band label="Hand a thread to a session" note="Relay spawns the session itself" />
         <div style={{ fontSize: 12.5, color: 'var(--ink-mute)', marginBottom: 14, maxWidth: '70ch', lineHeight: 1.6 }}>
           Sets the thread's <strong style={{ color: 'var(--ink)' }}>delegate</strong> to the Claude Code agent — the assignee
-          stays the accountable human — appends the delegation event, then prints the command for you to run yourself.
+          stays the accountable human — then spawns a headless session with Relay's MCP server attached and commits, pushes
+          and opens the pull request on its behalf. In sim mode the whole run is simulated and nothing leaves this machine.
         </div>
         <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap' }}>
           <input

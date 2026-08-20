@@ -10,7 +10,7 @@ async function main() {
   const db = createDb(url)
   await db.execute(sql`truncate table
     events, work_items, work_item_labels, links, prs, review_units, drafts,
-    agent_sessions, capability_events, activities, comments,
+    agent_sessions, agent_runs, capability_events, activities, comments,
     attention_items, standups, sim_state, users, teams, workflow_states,
     projects, labels, agents, deploys cascade`)
   await seed(url)

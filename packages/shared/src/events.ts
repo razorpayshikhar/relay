@@ -19,7 +19,35 @@ export const touchedKindValues = [
   'standup',
   'team',
   'review_unit',
+  'agent_run',
 ] as const
+
+/**
+ * The stages an autonomous agent run moves through. There is no state mutated
+ * outside these events: the run row in `agent_runs` is derived by the reducer in
+ * `packages/core/src/reducers/agent-run.ts`, so a run replays exactly.
+ *
+ * `committed` is terminal when the autonomy gate held the run at a local commit
+ * (`GITHUB_MODE=real` without `RELAY_AGENT_AUTONOMY=pr`); otherwise the run
+ * continues to `pushed` → `pr_opened`. `failed` carries the reason, including
+ * `cancelled` and wall-clock timeout, so a run never simply stops existing.
+ */
+export const agentRunStageValues = [
+  'spawned',
+  'progress',
+  'committed',
+  'pushed',
+  'pr_opened',
+  'failed',
+] as const
+
+export type AgentRunStage = (typeof agentRunStageValues)[number]
+
+export const agentRunEventTypes = agentRunStageValues.map((s) => `agent.run.${s}` as const)
+
+export function agentRunEventType(stage: AgentRunStage): string {
+  return `agent.run.${stage}`
+}
 
 export interface Touched {
   kind: (typeof touchedKindValues)[number]

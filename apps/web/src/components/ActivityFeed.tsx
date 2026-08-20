@@ -34,6 +34,14 @@ const ACTIVITY_LABEL: Record<string, (body: any) => string> = {
     `review_unit.decomposed → ${b.name} · ${b.verdict}${b.driftWarnings?.length ? ` · drift: ${b.driftWarnings.join('; ')}` : ''}`,
   pipeline_failed: (b) => `pipeline.failed · ${b.kind} · ${b.reason}`,
   progress: (b) => `progress.posted · ${b.note}${b.pct != null ? ` · ${b.pct}%` : ''}`,
+  agent_run: (b) => {
+    if (b.stage === 'spawned') return `run.spawned · ${b.branch} · ${b.autonomy}`
+    if (b.stage === 'committed')
+      return `run.committed · ${b.sha}${b.held ? ' · held (no push)' : ''} · ${(b.files ?? []).join(', ')}`
+    if (b.stage === 'pr_opened') return `run.pr_opened · ${b.repo}#${b.number}`
+    if (b.stage === 'failed') return `run.failed · ${b.reason}`
+    return `run.${b.stage}`
+  },
   blocked_by_dependency: () => 'dependency.raised',
   handoff: (b) =>
     `handoff.raised${b.hypothesis ? ` · ${b.hypothesis}` : ''}${b.attempted?.length ? ` · tried ${b.attempted.join(', ')}` : ''}`,

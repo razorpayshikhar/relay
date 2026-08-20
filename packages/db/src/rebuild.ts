@@ -15,7 +15,7 @@ export async function rebuild(databaseUrl: string): Promise<{ replayed: number }
   await db.execute(sql`
     truncate table
       work_items, work_item_labels, links, prs, review_units, drafts,
-      agent_sessions, capability_events, activities, comments,
+      agent_sessions, agent_runs, capability_events, activities, comments,
       attention_items, standups
     cascade
   `)

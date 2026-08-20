@@ -43,6 +43,20 @@ function rowToEvent(row: Record<string, unknown>): RelayEvent {
   }
 }
 
+const busListeners = new Set<(e: RelayEvent) => void>()
+
+/**
+ * Fan-out for events that reached this process over LISTEN/NOTIFY — i.e. writes
+ * made by *another* process. `onCommitted` (packages/core) only fires for
+ * in-process appends, so without this the WS bridge cannot see a write from the
+ * stdio MCP server a spawned Claude Code session talks to: the agent's live
+ * progress notes would only surface on the UI's 15s fallback poll.
+ */
+export function onBusEvent(fn: (e: RelayEvent) => void): () => void {
+  busListeners.add(fn)
+  return () => busListeners.delete(fn)
+}
+
 let lastDispatchedSeq = 0
 
 async function dispatch(event: RelayEvent, ctx: PipelineCtx) {
@@ -90,6 +104,13 @@ export function startBus(ctx: PipelineCtx): { stop: () => Promise<void> } {
     if (!row.rows[0]) return
     const event = rowToEvent(row.rows[0] as Record<string, unknown>)
     lastDispatchedSeq = Math.max(lastDispatchedSeq, event.seq)
+    for (const fn of busListeners) {
+      try {
+        fn(event)
+      } catch {
+        /* a listener must never break the bus */
+      }
+    }
     await dispatch(event, ctx)
   }
 
