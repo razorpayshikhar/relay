@@ -1,0 +1,5 @@
+{
+  "answer": "I don't have a recorded answer for that one.\n\nRelay is running in **sim mode** (`LLM_MODE=sim`), which needs no credentials and answers from fixtures in `fixtures/llm/ask/` — so it only covers the questions someone has written an answer for. The context was assembled from the real work graph either way; there was just no model to reason over it.\n\nTo ask anything, start the server with `LLM_MODE=real` and the same context goes to the authenticated `claude` CLI. Or try one of the suggested questions below, which sim mode does answer.",
+  "citations": [],
+  "actions": []
+}

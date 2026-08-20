@@ -6,6 +6,7 @@ import { apiGet, apiPost } from '../lib/api'
 import { navigate } from '../lib/router'
 import { useKeymap } from '../lib/keymap'
 import { useTheme } from '../lib/theme'
+import { ASK_SUGGESTIONS } from '../routes/Ask'
 import type { WorkItem } from '../lib/types'
 
 interface AttentionItem {
@@ -116,6 +117,14 @@ export function CommandPalette() {
         )}
 
         <Command.Group heading={heading('Go')}>
+          <Command.Item
+            className="menu-item"
+            value="ask relay question answer natural language what is blocking who should review"
+            onSelect={() => run(() => navigate('/ask'))}
+          >
+            Ask Relay
+            <span className="hint">a question over the graph</span>
+          </Command.Item>
           <Command.Item className="menu-item" value="wants you inbox attention decisions" onSelect={() => run(() => navigate('/inbox'))}>
             Inbox
             <span className="hint">{attention.length || ''}</span>
@@ -174,6 +183,20 @@ export function CommandPalette() {
             >
               {a.display_name}
               <span className="hint">delegate</span>
+            </Command.Item>
+          ))}
+        </Command.Group>
+
+        <Command.Group heading={heading('Ask')}>
+          {ASK_SUGGESTIONS.map((q) => (
+            <Command.Item
+              key={q}
+              className="menu-item"
+              value={`ask ${q}`}
+              onSelect={() => run(() => navigate(`/ask?q=${encodeURIComponent(q)}`))}
+            >
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{q}</span>
+              <span className="hint">ask</span>
             </Command.Item>
           ))}
         </Command.Group>

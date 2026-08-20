@@ -104,6 +104,7 @@ export function Sidebar({ path }: { path: string }) {
       </div>
 
       <div style={{ padding: '0 18px', display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <NavRow to="/ask" active={path === '/ask'} label="Ask Relay" />
         <NavRow to="/inbox" active={path === '/inbox'} label="Inbox" count={inboxCount || ''} />
         <NavRow to="/my-issues" active={path === '/my-issues'} label="My Issues" />
       </div>

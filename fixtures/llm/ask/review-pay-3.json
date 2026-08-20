@@ -1,0 +1,42 @@
+{
+  "answer": "**Ridham.** He leads Payments, and he is the accountable human on **PAY-1**, the other in-flight Payments issue — so he already has the context on this quarter's ledger work.\n\nNot `rishav`: he owns **PAY-3** and asked for someone else on it himself: \"this one moves money — I would rather someone else signed it off than me.\"\n\nSecond human option is `dev`, who took **PAY-4** (token rotation backoff) to Done.\n\nIf you want a first pass before a human reads it, `claude-payments` is the one delegate with a review record worth spending: **9 review calls accepted, none overridden, trust 100**, and it is scoped to Payments and already working on PAY-1.\n\nRelay has no CODEOWNERS, git-blame or calendar ingestion. This is inferred from the work graph — ownership, team lead and adjacent history — not from who has touched the files.",
+  "citations": [
+    {
+      "identifier": "PAY-3",
+      "why": "the issue in question — high priority, In Progress, owned by rishav"
+    },
+    {
+      "identifier": "PAY-1",
+      "why": "Ridham's other in-flight Payments issue, which is why he has the context"
+    },
+    {
+      "identifier": "PAY-4",
+      "why": "the last Payments issue to land, taken by dev"
+    }
+  ],
+  "actions": [
+    {
+      "label": "Ask claude-payments for a first pass",
+      "kind": "assign",
+      "payload": {
+        "identifier": "PAY-3",
+        "delegate": "claude-payments"
+      }
+    },
+    {
+      "label": "Move PAY-3 to In Review",
+      "kind": "patch_item",
+      "payload": {
+        "identifier": "PAY-3",
+        "stateName": "In Review"
+      }
+    },
+    {
+      "label": "Open PAY-3",
+      "kind": "navigate",
+      "payload": {
+        "identifier": "PAY-3"
+      }
+    }
+  ]
+}

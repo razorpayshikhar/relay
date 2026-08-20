@@ -7,6 +7,7 @@ import type {
   StandupOutput,
   TriageOutput,
   ClarifyOutput,
+  AskOutput,
   RelayEvent,
 } from '@relay/shared'
 
@@ -68,6 +69,14 @@ export interface LLMPort {
   standupDigest(i: { teamKey: string; date: string; events: RelayEvent[] }): Promise<StandupOutput>
   triageIncident(i: { alert: unknown; deploys: unknown[]; similar: unknown[] }): Promise<TriageOutput>
   clarify(i: { thread: SlackMessage[] }): Promise<ClarifyOutput>
+  /**
+   * "Ask Relay" — the only human-initiated callsite. `context` is a bounded,
+   * uuid-free slice of the real work graph assembled by
+   * `apps/server/src/ask/context.ts`; the answer must come from it and nothing
+   * else. Returned actions are *proposals* — Relay executes them after
+   * re-validating each payload, the model never writes.
+   */
+  ask(i: { question: string; context: unknown }): Promise<AskOutput>
 }
 
 export interface EmbeddingsPort {

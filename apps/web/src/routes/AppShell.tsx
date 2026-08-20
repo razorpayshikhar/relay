@@ -24,6 +24,7 @@ import { ProjectDetail } from './ProjectDetail'
 import { Agents } from './Agents'
 import { AgentProfile } from './AgentProfile'
 import { Reports } from './Reports'
+import { Ask } from './Ask'
 import { DemoPanel } from './DemoPanel'
 
 // Dark is the default; a persisted choice wins. Idempotent with main.tsx's
@@ -65,6 +66,7 @@ function ShellBody() {
     'sidebar.toggle': () => toggleSidebar(),
     'issue.create': () => openCreateDialog({}),
     'issue.createSub': () => openCreateDialog({}),
+    'nav.ask': () => navigate('/ask'),
     'nav.inbox': () => navigate('/inbox'),
     'nav.myIssues': () => navigate('/my-issues'),
     'nav.active': () => navigate('/issues?scope=active'),
@@ -147,6 +149,7 @@ function Content({ path, query }: { path: string; query: URLSearchParams }) {
   if (path === '/projects') return <Projects />
   if (path === '/agents') return <Agents />
   if (path === '/reports') return <Reports />
+  if (path === '/ask') return <Ask initialQuestion={query.get('q') ?? undefined} />
   if (path === '/demo') return <DemoPanel />
 
   const issueMatch = matchRoute('/issue/:id', path)

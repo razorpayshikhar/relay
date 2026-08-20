@@ -58,3 +58,41 @@ export const clarifyOutputSchema = z.object({
   questions: z.array(z.string()),
 })
 export type ClarifyOutput = z.infer<typeof clarifyOutputSchema>
+
+/**
+ * "Ask Relay" — the one open-ended callsite (every other one is triggered by a
+ * webhook or a cron). A human asks a question, Relay assembles a bounded slice
+ * of the real work graph, and the model answers over *that* and nothing else.
+ *
+ * The five action kinds are exactly the write surfaces Relay already exposes
+ * over REST. **The model only proposes; Relay executes.** Each action renders
+ * as a button the human clicks, and the server re-validates every payload
+ * against the graph before it ever reaches the UI (see
+ * `apps/server/src/ask/actions.ts`) — a proposed action naming an issue that
+ * doesn't exist is dropped, not attempted.
+ */
+export const askActionKindSchema = z.enum([
+  'navigate',
+  'create_item',
+  'patch_item',
+  'assign',
+  'resolve_attention',
+])
+export type AskActionKind = z.infer<typeof askActionKindSchema>
+
+export const askOutputSchema = z.object({
+  answer: z.string(),
+  citations: z
+    .array(z.object({ identifier: z.string(), why: z.string() }))
+    .default([]),
+  actions: z
+    .array(
+      z.object({
+        label: z.string(),
+        kind: askActionKindSchema,
+        payload: z.record(z.unknown()).default({}),
+      }),
+    )
+    .default([]),
+})
+export type AskOutput = z.infer<typeof askOutputSchema>

@@ -1,0 +1,46 @@
+{
+  "answer": "One thing, and it is a cross-team dependency.\n\n**PAY-2** — UPI autopay mandate renewal fails silently — is urgent, In Progress with `priya`, and flagged blocked. It is `blocked_by` **PLT-4**, the dependency `claude-payments` raised against Platform: \"Document the v3 auth client error contract for mandate renewal\". PLT-4 is still in Triage, unassigned, and has been sitting in Kousik's queue as an unanswered decision.\n\nThe root cause is **PLT-1** (SDK v3 breaking change in auth client). Kousik said it plainly on PAY-2: until the v3 error contract is written down he cannot tell Payments which auth failures are retryable, so renewal books a 200 as success and the next debit fails.\n\nNothing else in Payments Launch is blocked. **PAY-1** is moving with `claude-payments`, **PAY-3** is with `rishav`, and **PAY-4** has landed — 1 of 4 done against a 2026-09-15 target.",
+  "citations": [
+    {
+      "identifier": "PAY-2",
+      "why": "the only blocked issue in Payments Launch, and it is the urgent one"
+    },
+    {
+      "identifier": "PLT-4",
+      "why": "the unowned Platform dependency PAY-2 is blocked_by"
+    },
+    {
+      "identifier": "PLT-1",
+      "why": "the underlying v3 auth client change that PLT-4 exists to document"
+    },
+    {
+      "identifier": "PAY-4",
+      "why": "the one Payments Launch issue already done"
+    }
+  ],
+  "actions": [
+    {
+      "label": "Open PLT-4",
+      "kind": "navigate",
+      "payload": {
+        "identifier": "PLT-4"
+      }
+    },
+    {
+      "label": "Put PLT-4 on Kousik",
+      "kind": "assign",
+      "payload": {
+        "identifier": "PLT-4",
+        "assignee": "kousik"
+      }
+    },
+    {
+      "label": "Raise PLT-4 to urgent",
+      "kind": "patch_item",
+      "payload": {
+        "identifier": "PLT-4",
+        "priority": 1
+      }
+    }
+  ]
+}

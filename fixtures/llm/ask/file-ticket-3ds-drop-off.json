@@ -1,0 +1,28 @@
+{
+  "answer": "That one already exists — filing it again would be a duplicate.\n\n**CHK-1** — Checkout drop-off on 3DS redirect — is urgent, In Progress, and owned by `ananya` under the Checkout Conversion project. Her note on it: drop-off is **~18% of card payments** on the 3DS return leg, and the callback lands without the checkout cookie on Safari and in-app webviews.\n\nIf what you saw is a different symptom — a new provider, a new surface, a regression after CHK-1 shipped — file it as its own Checkout issue and link the two. Otherwise add what you know to CHK-1 instead; the ledger is more useful with one issue carrying the whole story.",
+  "citations": [
+    {
+      "identifier": "CHK-1",
+      "why": "already covers the 3DS redirect drop-off, urgent and in progress with ananya"
+    }
+  ],
+  "actions": [
+    {
+      "label": "Open CHK-1",
+      "kind": "navigate",
+      "payload": {
+        "identifier": "CHK-1"
+      }
+    },
+    {
+      "label": "File it for Checkout anyway",
+      "kind": "create_item",
+      "payload": {
+        "teamKey": "CHK",
+        "title": "3DS redirect drop-off — new report",
+        "description": "Filed from Ask Relay. Possible duplicate of CHK-1 (Checkout drop-off on 3DS redirect, ~18% of card payments losing the checkout cookie on the return leg) — confirm whether this is the same symptom or a separate surface before starting work.",
+        "priority": 2
+      }
+    }
+  ]
+}

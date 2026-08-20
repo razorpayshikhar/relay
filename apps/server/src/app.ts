@@ -4,6 +4,7 @@ import type { PipelineCtx } from './bus'
 import { registerWebhookRoutes } from './routes/webhooks'
 import { registerApiRoutes } from './routes/api'
 import { registerDemoRoutes } from './routes/demo'
+import { registerAskRoutes } from './routes/ask'
 import { registerWsRoute } from './ws'
 
 export function buildApp(cfg: RelayConfig, ctx?: PipelineCtx): FastifyInstance {
@@ -26,6 +27,7 @@ export function buildApp(cfg: RelayConfig, ctx?: PipelineCtx): FastifyInstance {
     registerWebhookRoutes(app, ctx)
     registerApiRoutes(app, ctx)
     registerDemoRoutes(app, ctx)
+    registerAskRoutes(app, ctx)
     registerWsRoute(app)
   }
 

@@ -1,15 +1,21 @@
 /**
  * Live smoke test for the real LLM adapter (`LLM_MODE=real`, Claude Code CLI).
  *
- *   pnpm --filter @relay/server llm:smoke              # all 7 callsites
+ *   pnpm --filter @relay/server llm:smoke              # all 8 callsites
  *   pnpm --filter @relay/server llm:smoke draftTicket decomposeDiff
+ *
+ * `ask` is the one callsite whose input is the live database: it assembles the
+ * real context from `DATABASE_URL` (via the same `assembleAskContext()` the
+ * route uses) so the smoke run exercises the actual prompt, not a stub.
  *
  * Makes real (billed) CLI calls and prints each zod-validated result, so you can
  * see non-fixture output before trusting a demo to it. Not part of `pnpm verify`
  * — `pnpm verify` mocks the CLI boundary instead.
  */
 import { createRealLLM, type PRData } from '@relay/adapters'
+import { createDb } from '@relay/db'
 import { loadConfig } from '../src/config'
+import { assembleAskContext } from '../src/ask/context'
 
 const cfg = loadConfig({ ...process.env, LLM_MODE: 'real' })
 const llm = createRealLLM({ model: cfg.llmModel, timeoutMs: cfg.llmTimeoutMs })
@@ -137,6 +143,15 @@ const CALLS: Record<string, () => Promise<unknown>> = {
       deploys: [{ sha: 'e4f5a6b', title: 'Deploy: token rotation prep', deployedAt: '2026-08-20T08:40:00Z' }],
       similar: [{ identifier: 'PAY-12', title: '5xx spike after retry tuning', resolution: 'rolled back' }],
     }),
+  // Ask Relay · the only human-initiated callsite. Real context, real DB.
+  ask: async () => {
+    const question = process.env.RELAY_ASK_QUESTION ?? "what's blocking the payments launch?"
+    const db = createDb(cfg.databaseUrl)
+    const { context, included } = await assembleAskContext(db, question)
+    console.log(`    question: ${question}`)
+    console.log(`    context:  ${JSON.stringify(included)}`)
+    return llm.ask({ question, context })
+  },
 }
 
 const requested = process.argv.slice(2).filter((a) => !a.startsWith('-'))

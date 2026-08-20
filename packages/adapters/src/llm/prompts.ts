@@ -15,6 +15,7 @@ export type Callsite =
   | 'standupDigest'
   | 'triageIncident'
   | 'clarify'
+  | 'ask'
 
 /** Strips volatile fields (ids/seq/timestamps) before hashing so fixture keys
  * survive reseeds — canonicalization per spec §6. */
@@ -121,6 +122,27 @@ export const TEMPLATES: Record<Callsite, Template> = {
     task: 'Decide whether a Slack thread needs clarifying questions before a ticket can be filed.',
     shape: '{"needed": boolean, "questions": string[]}',
     rules: ['At most three questions, each answerable in one line.'],
+  },
+  ask: {
+    task:
+      "Answer a human's question about the state of an engineering work graph, using only the provided context, " +
+      'and propose the actions Relay should offer them next.',
+    shape:
+      '{"answer": string, "citations": [{"identifier": string, "why": string}], ' +
+      '"actions": [{"label": string, "kind": "navigate" | "create_item" | "patch_item" | "assign" | "resolve_attention", "payload": object}]}',
+    rules: [
+      'Use ONLY facts present in `context`. Never invent an identifier, a person, an agent, a number or a date.',
+      'If the context does not contain the answer, say so plainly in one or two lines and return no citations.',
+      'answer is short markdown, under 12 lines. Only **bold** and `code` render — no headings, tables, links or lists of more than five items.',
+      'Be specific: name identifiers, states, people and numbers from the context rather than describing them in general terms.',
+      'Every citation identifier MUST appear verbatim in the context (e.g. "PAY-3"). `why` is one clause on what that issue contributes to the answer.',
+      'actions are proposals a human clicks. Relay executes them; you never do. Never claim to have done anything.',
+      'Action payloads: navigate {"identifier"} or {"to"} (one of /inbox /issues /board /triage /projects /agents /reports); ' +
+        'create_item {"teamKey","title","description"?,"priority"?}; patch_item {"identifier","priority"? |"stateName"? |"blocked"?}; ' +
+        'assign {"identifier","assignee"? |"delegate"?}; resolve_attention {"ref"} using an attention item\'s `ref` from the context.',
+      'At most three actions, and none at all when the question is purely informational.',
+      'Write labels as short sentences a human would click: "Open PAY-3", "File it for Checkout", "Raise PAY-2 to urgent".',
+    ],
   },
 }
 

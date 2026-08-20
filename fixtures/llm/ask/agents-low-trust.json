@@ -1,0 +1,29 @@
+{
+  "answer": "Three of the four. One is genuinely low, one is unknown, one is mixed.\n\n`oncall-bot` — **45**, the lowest, and the only one below the 50 baseline. Its one capability is triage, and there it was **overridden 6 times against 3 accepted calls**. It has never opened a session, so nothing has moved the record since.\n\n`claude-code` — **50**, which is just the default. It has **no** recorded signal at all: 0 merged, 0 reverted, 0 reviews. Read that as \"unknown\", not \"average\". It is in one session right now, on **CHK-2**.\n\n`claude-platform` — **65**. Mixed rather than bad: 7 merged but **2 reverted** on refactors, and **4 of its 6 review calls overridden**. It also carries 2 handoff signals against 2 sessions — one of those is **PLT-2**, which it gave back to Kousik with a hypothesis rather than a change. That is the behaviour you want, and the score charges it for it.\n\nFor contrast, `claude-payments` is at **100**: 14 merged, none reverted, 9 review calls accepted, none overridden.\n\nTrust is earned per capability, not per agent — `claude-platform` is trusted on refactors far more than on review. And nothing here gates anything automatically yet: every delegate write still lands in the ledger as a proposal a human clears.",
+  "citations": [
+    {
+      "identifier": "PLT-2",
+      "why": "the claude-platform session that ended in a handoff instead of a change"
+    },
+    {
+      "identifier": "CHK-2",
+      "why": "claude-code's only session, and it has no trust history behind it"
+    }
+  ],
+  "actions": [
+    {
+      "label": "Open the agent directory",
+      "kind": "navigate",
+      "payload": {
+        "to": "/agents"
+      }
+    },
+    {
+      "label": "Read the PLT-2 handoff",
+      "kind": "navigate",
+      "payload": {
+        "identifier": "PLT-2"
+      }
+    }
+  ]
+}

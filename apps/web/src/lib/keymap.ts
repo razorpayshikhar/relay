@@ -22,6 +22,7 @@ export const KEYMAP: KeyBinding[] = [
   { id: 'escape', keys: ['esc'], description: 'Clear selection / close', category: 'General', allowInInput: true },
   { id: 'form.submit', keys: ['cmd+enter'], description: 'Submit', category: 'General', allowInInput: true },
 
+  { id: 'nav.ask', keys: ['g q'], description: 'Ask Relay', category: 'Navigation' },
   { id: 'nav.inbox', keys: ['g i'], description: 'Inbox', category: 'Navigation' },
   { id: 'nav.myIssues', keys: ['g m'], description: 'My Issues', category: 'Navigation' },
   { id: 'nav.active', keys: ['g a'], description: 'Active issues', category: 'Navigation' },

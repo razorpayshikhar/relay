@@ -9,6 +9,7 @@ import {
   standupOutputSchema,
   triageOutputSchema,
   clarifyOutputSchema,
+  askOutputSchema,
 } from '@relay/shared'
 import { buildPrompt, extractJson, SYSTEM_PROMPT, type Callsite } from './prompts'
 
@@ -166,5 +167,6 @@ export function createRealLLM(opts: RealLLMOptions = {}): LLMPort {
     standupDigest: (i) => call('standupDigest', i, standupOutputSchema),
     triageIncident: (i) => call('triageIncident', i, triageOutputSchema),
     clarify: (i) => call('clarify', i, clarifyOutputSchema),
+    ask: (i) => call('ask', i, askOutputSchema),
   }
 }
