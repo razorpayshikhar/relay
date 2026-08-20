@@ -1079,9 +1079,10 @@ loader runs, so it must come from the shell.
 
 ### Verified
 
-- `pnpm verify` green: **337 tests, 0 type errors** across 7 test-bearing
-  packages (web 30 · shared 2 · core 38 · db 2 · adapters 130 · mcp 10 ·
-  server 125). Slack contributed **64 new tests** — 43 in adapters (31 web
+- `pnpm verify` green: **338 tests, 0 type errors** across 7 test-bearing
+  packages (web 30 · shared 2 · core 38 · db 2 · adapters 131 · mcp 10 ·
+  server 125). The total keeps moving as the other agents land work — it was 337
+  an hour earlier. Slack contributed **64 new tests** — 43 in adapters (31 web
   client + real port, 12 Socket Mode client) and 21 in server (translator,
   webhook route incl. the replay-window rejection, freshness helper, ingester).
   The rest of the growth from 153 is other agents' work landing in the same

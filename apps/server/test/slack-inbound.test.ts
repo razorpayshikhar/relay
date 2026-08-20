@@ -11,7 +11,7 @@ import '@relay/core'
 
 const TEST_URL = process.env.DATABASE_URL_TEST ?? 'postgres://relay:relay@localhost:5433/relay_test'
 const db = testDb()
-const config = loadConfig({ DATABASE_URL: TEST_URL, SLACK_BOT_USER_ID: 'U0BR2KR0P8V' })
+const config = loadConfig({ DATABASE_URL: TEST_URL, SLACK_BOT_USER_ID: 'U0RELAYBOT' })
 const adapters = createAdapters(db, config)
 const app = buildApp(config, { db, adapters, config })
 
@@ -55,10 +55,10 @@ describe('slackEventInput — one translator, both transports', () => {
   it('translates app_mention', () => {
     const input = slackEventInput({
       event_id: 'Ev2',
-      event: { type: 'app_mention', user: 'U9', channel: 'C1', ts: '2.1', thread_ts: '2.0', text: '<@U0BR2KR0P8V> status?' },
+      event: { type: 'app_mention', user: 'U9', channel: 'C1', ts: '2.1', thread_ts: '2.0', text: '<@U0RELAYBOT> status?' },
     })
     expect(input?.type).toBe('slack.app_mention')
-    expect(input?.payload).toMatchObject({ channel: 'C1', threadTs: '2.0', text: '<@U0BR2KR0P8V> status?' })
+    expect(input?.payload).toMatchObject({ channel: 'C1', threadTs: '2.0', text: '<@U0RELAYBOT> status?' })
   })
 
   it('translates a channel message', () => {
@@ -73,8 +73,8 @@ describe('slackEventInput — one translator, both transports', () => {
     expect(slackEventInput({ event: { type: 'message', bot_id: 'B1', channel: 'C1', ts: '4.1', text: 'draft ready' } })).toBeNull()
     expect(
       slackEventInput(
-        { event: { type: 'message', user: 'U0BR2KR0P8V', channel: 'C1', ts: '4.2', text: 'draft ready' } },
-        { botUserId: 'U0BR2KR0P8V' },
+        { event: { type: 'message', user: 'U0RELAYBOT', channel: 'C1', ts: '4.2', text: 'draft ready' } },
+        { botUserId: 'U0RELAYBOT' },
       ),
     ).toBeNull()
   })
@@ -204,7 +204,7 @@ describe('socket mode ingester — envelope → appendEvent', () => {
       {
         type: 'events_api',
         envelope_id: 'env-3',
-        payload: { event_id: 'Ev7', event: { type: 'message', user: 'U0BR2KR0P8V', channel: 'C1', ts: '7.1', text: 'Draft ticket ready' } },
+        payload: { event_id: 'Ev7', event: { type: 'message', user: 'U0RELAYBOT', channel: 'C1', ts: '7.1', text: 'Draft ticket ready' } },
       },
     )
     expect(out).toBeNull()
