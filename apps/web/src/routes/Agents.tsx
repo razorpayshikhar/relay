@@ -4,7 +4,6 @@ import { useLiveRefresh } from '../lib/ws'
 import { navigate } from '../lib/router'
 import { EmptyState, LimitNote, PageHead, ScreenSkeleton, StatNumeral } from '../components/primitives'
 import { timeAgo } from '../lib/bootstrap'
-import { countWord } from './Inbox'
 
 interface AgentRow {
   id: string
@@ -21,10 +20,10 @@ interface AgentRow {
 }
 
 /**
- * "Delegates" — the directory. A hairline table: Delegate (name over its
- * scope) · State · Record · Sessions · Trust, trust set as a 30px serif
- * numeral. The head carries mean trust and total overrides; the foot states
- * plainly what is not built yet.
+ * The agent directory. A hairline table: Agent (name over its scope) · State ·
+ * Record · Sessions · Trust, trust set as a 30px serif numeral. The head
+ * carries mean trust and total overrides; the foot states plainly what is not
+ * built yet.
  */
 export function Agents() {
   const [agents, setAgents] = useState<AgentRow[]>([])
@@ -48,8 +47,8 @@ export function Agents() {
   return (
     <div className="screen">
       <PageHead
-        eyebrow="Trust is earned per capability, not per delegate"
-        title={`${countWord(agents.length)} delegate${agents.length === 1 ? '' : 's'}.`}
+        eyebrow={`Trust is earned per capability, not per agent${agents.length ? ` · ${agents.length} registered` : ''}`}
+        title="Agents"
         aside={
           agents.length > 0 ? (
             <>
@@ -62,9 +61,9 @@ export function Agents() {
 
       {agents.length === 0 ? (
         <EmptyState
-          eyebrow="Delegates"
-          title="No delegates registered."
-          description="A delegate connects over MCP with its own API key and appears here once it has run. See packages/mcp."
+          eyebrow="Agents"
+          title="No agents registered."
+          description="An agent connects over MCP with its own API key and appears here once it has run. See packages/mcp."
         />
       ) : (
         <>
@@ -80,7 +79,7 @@ export function Agents() {
               color: 'var(--ink-faint)',
             }}
           >
-            <span>Delegate</span>
+            <span>Agent</span>
             <span>State</span>
             <span>Record</span>
             <span style={{ textAlign: 'right' }}>Sessions</span>
@@ -148,8 +147,8 @@ export function Agents() {
           })}
 
           <LimitNote>
-            Trust-gated auto-merge and shadow-mode onboarding are not built yet. Until they are, every delegate write lands
-            in the ledger as a proposal a human clears.
+            Trust-gated auto-merge and shadow-mode onboarding are not built yet. Until they are, every agent write lands in
+            the inbox as a proposal a human clears.
           </LimitNote>
         </>
       )}

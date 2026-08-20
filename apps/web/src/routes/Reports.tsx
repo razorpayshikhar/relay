@@ -182,7 +182,7 @@ export function Reports() {
       <div style={{ minWidth: 0 }}>
         {!selected ? (
           <EmptyState
-            eyebrow="The standing record"
+            eyebrow="Reports"
             title="Nothing on the record yet."
             description="Generate a digest and it lands here as a draft. The 09:30 IST run does the same thing on a schedule — a human still posts it."
           />

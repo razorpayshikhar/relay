@@ -49,7 +49,7 @@ export function Band({ label, count, note }: { label: ReactNode; count?: ReactNo
 
 /**
  * A large serif display numeral over a tracked caption — the stat row on the
- * ledger, mean trust on Delegates, attention scores in the queue.
+ * issue list, mean trust on Agents, attention scores in the inbox.
  */
 export function StatNumeral({
   value,

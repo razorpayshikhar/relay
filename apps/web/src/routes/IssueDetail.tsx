@@ -7,7 +7,7 @@ export function IssueDetail({ identifier }: { identifier: string }) {
       identifier={identifier}
       headerExtra={
         <Link to="/issues" className="back-link">
-          ← The ledger
+          ← Issues
         </Link>
       }
     />

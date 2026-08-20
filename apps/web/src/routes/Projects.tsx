@@ -55,7 +55,7 @@ export function Projects() {
         aside={
           projects.length > 0 ? (
             <>
-              <StatNumeral value={projects.reduce((s, p) => s + p.total, 0)} label="threads" />
+              <StatNumeral value={projects.reduce((s, p) => s + p.total, 0)} label="issues" />
               <StatNumeral value={atRisk} label="at risk" color={atRisk > 0 ? 'var(--flag)' : undefined} />
             </>
           ) : undefined
@@ -66,7 +66,7 @@ export function Projects() {
         <EmptyState
           eyebrow="Projects"
           title="No projects yet."
-          description="A project groups threads and shows progress derived from their states. Set a thread's Project field from its rail and it appears here."
+          description="A project groups issues and shows progress derived from their states. Set an issue's Project field from its rail and it appears here."
         />
       ) : (
         <>

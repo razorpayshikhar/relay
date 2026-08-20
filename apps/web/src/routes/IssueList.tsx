@@ -12,7 +12,6 @@ import { IssueRow, type ActiveMenu } from '../components/IssueRow'
 import { GroupHeader } from '../components/GroupHeader'
 import { BulkBar } from '../components/BulkBar'
 import { EmptyState, PageHead, ScreenSkeleton, StatNumeral } from '../components/primitives'
-import { countWord } from './Inbox'
 
 export type IssueScope = 'all' | 'active' | 'backlog' | 'mine' | 'triage'
 
@@ -23,7 +22,7 @@ interface AttentionRow {
   score: string
 }
 
-/** Gold flags on a ledger row — the kinds that mean a human is needed. */
+/** Gold flags on a list row — the kinds that mean a human is needed. */
 const FLAG_LABEL: Record<string, string> = {
   handoff: 'handoff',
   review_unit: 'review',
@@ -33,40 +32,32 @@ const FLAG_LABEL: Record<string, string> = {
   incident_triage: 'incident',
 }
 
-/** "Ten open threads, three want you." — declarative, counted, derived. The
- * `\n` is a deliberate line break: the mockup sets the headline over two
- * lines and the rhythm depends on it. */
-function headline(scope: IssueScope, open: number, wanting: number): string {
-  switch (scope) {
-    case 'mine':
-      return open === 1 ? 'One thread is yours.' : `${countWord(open)} threads are yours.`
-    case 'triage':
-      return open === 1 ? 'One thread wants triage.' : `${countWord(open)} threads want triage.`
-    case 'backlog':
-      return `${countWord(open)} in the backlog.`
-    case 'active':
-      return `${countWord(open)} in flight.`
-    default: {
-      const threads = `${countWord(open)} open thread${open === 1 ? '' : 's'},`
-      if (wanting === 0) return `${threads}\nnothing wants you.`
-      return `${threads}\n${countWord(wanting).toLowerCase()} want${wanting === 1 ? 's' : ''} you.`
-    }
-  }
+/** The screen's own name. The mockup generated editorial sentences here
+ * ("Ten open threads, three want you.") — that was its sample voice, and as a
+ * template it produced awkward copy like "nothing wants you." and renamed
+ * issues to "threads". We keep the serif display treatment and use Relay's own
+ * page names; the counts live in the eyebrow and the stat row beside it. */
+const SCOPE_TITLE: Record<IssueScope, string> = {
+  all: 'All Issues',
+  active: 'Active',
+  backlog: 'Backlog',
+  mine: 'My Issues',
+  triage: 'Triage',
 }
 
 const SCOPE_EYEBROW: Record<IssueScope, string> = {
   all: '',
   active: 'In flight',
-  backlog: 'The backlog',
+  backlog: 'Not started',
   mine: 'Assigned to you',
   triage: 'Waiting on triage',
 }
 
 /**
- * "The ledger" — every thread, grouped by workflow state, on hairlines.
+ * All Issues — every issue, grouped by workflow state, on hairlines.
  *
- * Head: today's date as a tracked micro-label, a declarative counted
- * headline, and a stat row (top score · delegated · mean trust) in serif
+ * Head: the screen name in serif, an eyebrow carrying scope · team · counts ·
+ * today's date, and a stat row (top score · delegated · mean trust) in serif
  * numerals. Rows carry identifier · title · gold flag · owner · age, and
  * expand inline via the caret on the identifier.
  */
@@ -121,7 +112,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
   const stateById = new Map(boot.states.map((s) => [s.id, s]))
   const teamById = new Map(boot.teams.map((t) => [t.id, t]))
 
-  // A thread's gold flag: `blocked` wins, otherwise the kind of the
+  // An issue's gold flag: `blocked` wins, otherwise the kind of the
   // highest-scoring attention item pointing at it.
   const flagByItemId = useMemo(() => {
     const m = new Map<string, string>()
@@ -217,7 +208,8 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
     : null
 
   const today = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
-  const eyebrow = [SCOPE_EYEBROW[scope], team, today].filter(Boolean).join(' · ')
+  const openLabel = `${openCount} open${wantingCount > 0 ? ` · ${wantingCount} waiting on you` : ''}`
+  const eyebrow = [SCOPE_EYEBROW[scope], team, openLabel, today].filter(Boolean).join(' · ')
 
   return (
     <div ref={containerRef} className="screen">
@@ -225,14 +217,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
         eyebrow={eyebrow}
         size={46}
         pad={30}
-        title={headline(scope, openCount, wantingCount)
-          .split('\n')
-          .map((line, i, all) => (
-            <span key={i}>
-              {line}
-              {i < all.length - 1 && <br />}
-            </span>
-          ))}
+        title={SCOPE_TITLE[scope]}
         aside={
           <>
             {topScore != null && <StatNumeral value={topScore.toFixed(1)} label="top score" />}
@@ -246,8 +231,8 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
 
       {scoped.length === 0 && (
         <EmptyState
-          eyebrow={scope === 'triage' ? 'Triage' : 'The ledger'}
-          title={scope === 'triage' ? 'Nothing waiting on triage.' : 'No threads here yet.'}
+          eyebrow={scope === 'triage' ? 'Triage' : 'Issues'}
+          title={scope === 'triage' ? 'Nothing waiting on triage.' : 'No issues here yet.'}
           description={
             scope === 'triage'
               ? 'Tickets drafted from Slack threads and incidents land here for a human to sort before anyone works them.'

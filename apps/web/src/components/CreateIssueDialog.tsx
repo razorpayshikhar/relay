@@ -13,7 +13,7 @@ import { Micro, Rule } from './primitives'
  * entry points share one implementation.
  *
  * The title is a bare serif line, not a boxed input — a new thread starts as
- * a sentence, matching the palette's "Say what you want…".
+ * a sentence, matching the palette's prompt.
  */
 export function CreateIssueDialog() {
   const { createDialog, closeCreateDialog, pushToast } = useStore()

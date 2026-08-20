@@ -31,7 +31,7 @@ interface ProjectDetailResponse {
 /**
  * A project. Not in the mockup, so it borrows the delegate profile's shape:
  * the computed percentage as the page's largest numeral, the dependency chain
- * as a Provenance-style trail, and the threads as ledger rows.
+ * as a Provenance-style trail, and the issues as list rows.
  */
 export function ProjectDetail({ id }: { id: string }) {
   const { data: boot } = useBootstrap()
@@ -130,7 +130,7 @@ export function ProjectDetail({ id }: { id: string }) {
 
       {agentSessions.length > 0 && (
         <div style={{ marginTop: 40 }}>
-          <Band label="Delegates at work" count={agentSessions.length} />
+          <Band label="Agents at work" count={agentSessions.length} />
           {agentSessions.map((s) => {
             const item = itemById.get(s.work_item_id) as WorkItem | undefined
             return (

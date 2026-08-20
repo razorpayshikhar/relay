@@ -69,14 +69,14 @@ const ACTIONS: Record<string, { primary: string; secondary: string }> = {
 }
 const DEFAULT_ACTIONS = { primary: 'Clear it', secondary: 'Dismiss' }
 
-/** Declarative and counted — "Four decisions." */
+/** Spelled-out small counts, for prose in empty states and notes. */
 const COUNT_WORD = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten']
 export function countWord(n: number): string {
   return COUNT_WORD[n] ?? String(n)
 }
 
 /**
- * "Wants you" — the attention queue, ranked by risk × staleness × blast
+ * Inbox — the attention queue, ranked by risk × staleness × blast
  * radius. Each decision is a band on a rule: the score as a large serif
  * numeral on the left (gold above 7, muted below — the threshold where the
  * design says a human is actually needed), then kind · ref · actor · age, the
@@ -94,8 +94,8 @@ export function Inbox() {
     apiGet<{ items: AttentionItem[] }>('/api/inbox')
       .then((r) => setItems(r.items ?? []))
       .finally(() => setFirstLoad(false))
-    // Most attention kinds carry `ref.workItemId`, so the ledger gives us the
-    // identifier and the delegate to name in the byline.
+    // Most attention kinds carry `ref.workItemId`, so the issue list gives us
+    // the identifier and the delegate to name in the byline.
     apiGet<{ items: WorkItem[] }>('/api/items')
       .then((r) => setWork(r.items ?? []))
       .catch(() => {})
@@ -140,14 +140,14 @@ export function Inbox() {
   return (
     <div className="screen" style={{ maxWidth: 1020 }}>
       <PageHead
-        eyebrow="Ranked by risk × staleness × blast radius"
-        title={`${countWord(items.length)} decision${items.length === 1 ? '' : 's'}.`}
+        eyebrow={`Ranked by risk × staleness × blast radius${items.length ? ` · ${items.length} open` : ''}`}
+        title="Inbox"
       />
 
       {items.length === 0 && (
         <EmptyState
-          eyebrow="Nothing wants you"
-          title="All clear. Relay is watching."
+          eyebrow="Inbox"
+          title="All clear."
           description="Decisions land here the moment one exists — a draft ticket to confirm, a risky review unit, a delegate that ran out of scope. Nothing is waiting on you right now."
         />
       )}

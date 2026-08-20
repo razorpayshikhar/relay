@@ -26,7 +26,7 @@ const DECIDE_VERB: Record<string, string> = {
 }
 
 /**
- * ⌘K. "Say what you want…" — the query line is set in the display serif, so
+ * ⌘K. The query line is set in the display serif, so
  * the palette reads as a sentence being composed rather than a search box.
  *
  * Groups follow the mockup: **Decide** (the live attention queue, highest
@@ -81,13 +81,13 @@ export function CommandPalette() {
     <Command.Dialog
       open={paletteOpen}
       onOpenChange={setPaletteOpen}
-      label="Say what you want"
+      label="Search issues and commands"
       className="palette-content"
       shouldFilter
       loop
     >
       <div style={{ padding: '22px 26px 18px', borderBottom: '1px solid var(--rule)' }}>
-        <Command.Input autoFocus placeholder="Say what you want…" className="palette-input" />
+        <Command.Input autoFocus placeholder="Search issues, or type a command…" className="palette-input" />
       </div>
       <Command.List style={{ maxHeight: 440, overflowY: 'auto', padding: '8px 0 14px' }}>
         <Command.Empty style={{ padding: '20px 26px', fontSize: 13, color: 'var(--ink-faint)' }}>
@@ -117,18 +117,18 @@ export function CommandPalette() {
 
         <Command.Group heading={heading('Go')}>
           <Command.Item className="menu-item" value="wants you inbox attention decisions" onSelect={() => run(() => navigate('/inbox'))}>
-            Wants you
+            Inbox
             <span className="hint">{attention.length || ''}</span>
           </Command.Item>
           <Command.Item className="menu-item" value="the ledger all issues threads" onSelect={() => run(() => navigate('/issues'))}>
-            The ledger
+            All Issues
             <span className="hint">{items.length || ''}</span>
           </Command.Item>
           <Command.Item className="menu-item" value="the board kanban" onSelect={() => run(() => navigate('/board'))}>
             The board
           </Command.Item>
           <Command.Item className="menu-item" value="delegates agents" onSelect={() => run(() => navigate('/agents'))}>
-            Delegates
+            Agents
             <span className="hint">{boot.agents.length || ''}</span>
           </Command.Item>
           <Command.Item className="menu-item" value="reports digests the standing record" onSelect={() => run(() => navigate('/reports'))}>

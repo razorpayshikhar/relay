@@ -10,7 +10,7 @@ import { sortOrderNum } from '../lib/types'
 import { EmptyState, Micro, ScreenSkeleton } from '../components/primitives'
 
 /**
- * "The board" — columns per workflow state, drag-and-drop to change status.
+ * Board — columns per workflow state, drag-and-drop to change status.
  *
  * Atelier's board has no cards: each column is a vertical band separated by a
  * hairline, headed by a tracked uppercase state name and a serif count, with
@@ -91,7 +91,7 @@ export function Board({ team }: { team?: string }) {
     return (
       <div className="screen">
         <EmptyState
-          eyebrow="The board"
+          eyebrow="Board"
           title="No teams yet."
           description="Seed the workspace and the board will draw a column per workflow state."
         />
@@ -107,7 +107,7 @@ export function Board({ team }: { team?: string }) {
             {teamObj.name} · {teamObj.key}
           </Micro>
           <h1 className="display" style={{ fontSize: 40 }}>
-            The board
+            Board
           </h1>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

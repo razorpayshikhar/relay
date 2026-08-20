@@ -65,7 +65,7 @@ export function BulkBar({
           <button
             className="btn-quiet"
             disabled={!statusOptions}
-            title={statusOptions ? undefined : 'Select threads from a single team to move them together'}
+            title={statusOptions ? undefined : 'Select issues from a single team to move them together'}
             style={{ opacity: statusOptions ? 1 : 0.45 }}
           >
             Move s
