@@ -42,10 +42,18 @@ interface StoreState {
 const StoreCtx = createContext<StoreState | null>(null)
 
 const USER_KEY = 'relay:user'
+
+/** The seeded workspace has no auth, so the "signed in" persona is just a
+ * default. It is deliberately a team lead: the Inbox is a *personal* queue, and
+ * decisions route to the accountable human or the team lead, so defaulting to
+ * someone who leads nothing showed an empty Inbox next to seven live decisions
+ * belonging to other people. Ridham leads Payments and holds five of them.
+ * Switch users from the sidebar footer. */
+const DEFAULT_USER = 'ridham'
 const SIDEBAR_KEY = 'relay:sidebarCollapsed'
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [currentUser, setCurrentUserState] = useState<string>(() => getStorageItem(USER_KEY) || 'shikhar')
+  const [currentUser, setCurrentUserState] = useState<string>(() => getStorageItem(USER_KEY) || DEFAULT_USER)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => getStorageItem(SIDEBAR_KEY) === '1')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)

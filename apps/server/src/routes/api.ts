@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { sql } from 'drizzle-orm'
-import { appendEvent, allocateIdentifier, orderBetween, trustScore } from '@relay/core'
+import { appendEvent, allocateIdentifier, orderBetween, trustScore, attentionScore } from '@relay/core'
 import { newId } from '@relay/shared'
 import type { PipelineCtx } from '../bus'
 import { generateStandupOnDemand, postStandupToSlack } from '../pipelines/standup'
 
 function currentUser(req: any): string {
-  return (req.headers['x-relay-user'] as string) ?? 'shikhar'
+  return (req.headers['x-relay-user'] as string) ?? 'ridham'
 }
 
 /** Binding a bare JS array as a drizzle `sql` template parameter produces a
@@ -335,9 +335,32 @@ export function registerApiRoutes(app: FastifyInstance, ctx: PipelineCtx) {
       select a.* from attention_items a
       join users u on u.id = a.user_id
       where u.handle = ${user} and a.status = 'pending'
-      order by a.score desc, a.created_at desc
     `)
-    return { items: rows.rows }
+    // Ranked here rather than in the reducer that files the item. `attentionScore`
+    // is risk × staleness × blast_radius, and staleness only means anything
+    // against *now* — persisting it would freeze the score at creation and, worse,
+    // make a `pnpm rebuild` produce different numbers than the original run.
+    // Computing at read keeps the reducers deterministic and lets a decision
+    // climb the queue while it waits, which is the whole point of the ranking.
+    const now = new Date()
+    const items = rows.rows
+      .map((row: any) => {
+        const c = row.context ?? {}
+        const files = Array.isArray(c.files) ? c.files.length : undefined
+        const { score, components } = attentionScore(
+          {
+            kind: row.kind,
+            risk: c.risk,
+            createdAt: new Date(row.created_at).toISOString(),
+            affectedFiles: files,
+            affectedTeams: typeof c.affectedTeams === 'number' ? c.affectedTeams : undefined,
+          },
+          now,
+        )
+        return { ...row, score: score.toFixed(1), score_components: components }
+      })
+      .sort((a, b) => Number(b.score) - Number(a.score) || (a.created_at < b.created_at ? 1 : -1))
+    return { items }
   })
 
   app.post('/api/attention/:id/resolve', async (req) => {

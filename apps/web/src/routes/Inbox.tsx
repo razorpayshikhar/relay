@@ -13,7 +13,7 @@ interface AttentionItem {
   title: string
   context: any
   score: string
-  score_components?: { risk?: number; staleness?: number; blast_radius?: number }
+  score_components?: { risk?: number; staleness?: number; blastRadius?: number; blast_radius?: number }
   status: string
   created_at: string
 }
@@ -68,6 +68,11 @@ const ACTIONS: Record<string, { primary: string; secondary: string }> = {
   handoff: { primary: 'Widen the scope', secondary: 'Take it myself' },
 }
 const DEFAULT_ACTIONS = { primary: 'Clear it', secondary: 'Dismiss' }
+
+/** Two decimals, trailing zeros trimmed — `1.0076…` reads as `1.01`, `3` as `3`. */
+function round2(n: number): string {
+  return String(Number(n.toFixed(2)))
+}
 
 /** Spelled-out small counts, for prose in empty states and notes. */
 const COUNT_WORD = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten']
@@ -158,11 +163,14 @@ export function Inbox() {
         const actions = ACTIONS[item.kind] ?? DEFAULT_ACTIONS
         const fns = handlers(item)
         const c = item.score_components
+        const blast = c?.blastRadius ?? c?.blast_radius
         const why = c
           ? [
-              c.risk != null ? `risk ${c.risk}` : null,
-              c.staleness != null ? `${c.staleness} stale` : null,
-              c.blast_radius != null ? `blast ${c.blast_radius}` : null,
+              // Rounded: these are live floats computed per request, and the raw
+              // value renders as "1.0076295138888889 stale".
+              c.risk != null ? `risk ${round2(c.risk)}` : null,
+              c.staleness != null ? `${round2(c.staleness)}\u00d7 stale` : null,
+              blast != null ? `blast ${round2(blast)}` : null,
             ]
               .filter(Boolean)
               .join(' · ')
