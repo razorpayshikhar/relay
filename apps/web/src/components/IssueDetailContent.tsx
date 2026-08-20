@@ -66,6 +66,14 @@ export function IssueDetailContent({ identifier, headerExtra }: { identifier: st
     setRuBusy(id)
     try {
       await apiPost(`/api/review-units/${id}/${verdict}`)
+      // The only feedback used to be the buttons vanishing, which read as
+      // "nothing happened" — the decision does real work downstream (it submits
+      // a GitHub review through the pipeline), so say so.
+      pushToast(
+        verdict === 'approve'
+          ? 'Cleared — review submitted on the pull request.'
+          : 'Sent back — changes requested on the pull request.',
+      )
       reload()
     } catch (err) {
       pushToast(`Couldn't record that: ${err instanceof Error ? err.message : String(err)}`)

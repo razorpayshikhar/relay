@@ -58,7 +58,10 @@ export function useIssueDetail(identifier: string | null): {
     load()
   }, [identifier, load])
 
-  useLiveRefresh(['work_item'], load)
+  // `work_item` alone missed everything else this screen renders: resolving a
+// review unit, an agent run reporting progress, or an attention item being
+  // filed all left the detail view stale until a manual reload.
+  useLiveRefresh(['work_item', 'review_unit', 'attention', 'agent_run', 'comment', 'activity'], load)
 
   return { detail, loading, reload: load }
 }
