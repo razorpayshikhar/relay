@@ -31,11 +31,11 @@ function renderInline(line: string): ReactNode[] {
         <code
           key={i}
           style={{
-            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-            fontSize: 12,
-            background: 'var(--bg-active)',
-            padding: '1px 4px',
-            borderRadius: 3,
+            fontFamily: 'var(--font-mono)',
+            fontSize: '0.92em',
+            background: 'var(--wash-2)',
+            padding: '1px 5px',
+            borderRadius: 'var(--radius)',
           }}
         >
           {tok.slice(1, -1)}

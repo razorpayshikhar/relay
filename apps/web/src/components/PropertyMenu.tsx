@@ -76,19 +76,21 @@ export function PropertyMenu({
           className="popover-menu"
           onCloseAutoFocus={(e) => e.preventDefault()}
         >
-          <input
-            autoFocus
-            className="input"
-            style={{ marginBottom: 6 }}
-            placeholder={placeholder}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setOpen(false)
-              e.stopPropagation() // don't let global keymap react to typed letters
-            }}
-          />
-          <div style={{ maxHeight: 260, overflowY: 'auto' }}>
+          <div style={{ padding: '4px 16px 12px', borderBottom: '1px solid var(--rule)' }}>
+            <input
+              autoFocus
+              className="input-bare"
+              style={{ fontSize: 13 }}
+              placeholder={placeholder}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setOpen(false)
+                e.stopPropagation() // don't let global keymap react to typed letters
+              }}
+            />
+          </div>
+          <div style={{ maxHeight: 260, overflowY: 'auto', paddingTop: 6 }}>
             {clearable && (
               <div
                 className="menu-item"
@@ -99,11 +101,11 @@ export function PropertyMenu({
                   setOpen(false)
                 }}
               >
-                <span style={{ flex: 1, color: 'var(--text-muted)' }}>{clearLabel}</span>
+                <span style={{ flex: 1, color: 'var(--ink-faint)' }}>{clearLabel}</span>
               </div>
             )}
             {filtered.length === 0 && (
-              <div style={{ padding: '8px 10px', fontSize: 12, color: 'var(--text-faint)' }}>{emptyLabel}</div>
+              <div style={{ padding: '8px 16px', fontSize: 12, color: 'var(--ink-faint)' }}>{emptyLabel}</div>
             )}
             {filtered.map((item) => {
               const selected = selectedIds.includes(item.id)

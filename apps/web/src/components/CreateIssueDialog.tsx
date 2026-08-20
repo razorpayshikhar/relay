@@ -5,11 +5,16 @@ import { useBootstrap, PRIORITY_LABELS } from '../lib/bootstrap'
 import { useStore } from '../lib/store'
 import { useKeymap } from '../lib/keymap'
 import { navigate } from '../lib/router'
-import { Kbd } from './primitives'
+import { Micro, Rule } from './primitives'
 
-/** `c` (new issue) and `cmd+shift+o` (new sub-issue) both open this — spec
- * §5.10. `createDialog` in the global store carries optional prefill
- * (team/project/parent) so both entry points share one implementation. */
+/**
+ * `c` (new thread) and `⌘⇧O` (new sub-thread) both open this. `createDialog`
+ * in the global store carries optional prefill (team/project/parent) so both
+ * entry points share one implementation.
+ *
+ * The title is a bare serif line, not a boxed input — a new thread starts as
+ * a sentence, matching the palette's "Say what you want…".
+ */
 export function CreateIssueDialog() {
   const { createDialog, closeCreateDialog, pushToast } = useStore()
   const { data: boot } = useBootstrap()
@@ -51,11 +56,11 @@ export function CreateIssueDialog() {
         projectId: projectId || undefined,
         parentId: createDialog?.parentId,
       })
-      pushToast(`Created ${res.identifier}`)
+      pushToast(`Opened ${res.identifier}`)
       closeCreateDialog()
       navigate(`/issue/${res.identifier}`)
     } catch (err) {
-      pushToast(`Couldn't create issue: ${err instanceof Error ? err.message : String(err)}`)
+      pushToast(`Couldn't open that thread: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setSubmitting(false)
     }
@@ -66,34 +71,43 @@ export function CreateIssueDialog() {
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content" aria-describedby={undefined}>
-          <Dialog.Title style={{ fontSize: 15, fontWeight: 590, color: 'var(--text-primary)', marginBottom: 12 }}>
-            {createDialog?.parentId ? 'New sub-issue' : 'New issue'}
+          <Dialog.Title asChild>
+            <Micro style={{ marginBottom: 16 }}>{createDialog?.parentId ? 'A new sub-thread' : 'A new thread'}</Micro>
           </Dialog.Title>
+
+          <input
+            autoFocus
+            className="input-bare"
+            style={{ fontFamily: 'var(--font-display)', fontSize: 30, lineHeight: 1.1, letterSpacing: '-0.015em' }}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="What is it?"
+            aria-label="Title"
+          />
+          <Rule strong style={{ margin: '18px 0 22px' }} />
+
           <div className="field">
-            <label>Team</label>
-            <select className="input" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
-              {boot.teams.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.key} — {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Title</label>
-            <input
-              autoFocus
-              className="input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Issue title"
+            <label>What's going on</label>
+            <textarea
+              className="textarea"
+              rows={4}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Optional. Markdown is escaped by default."
             />
           </div>
-          <div className="field">
-            <label>Description</label>
-            <textarea className="textarea input" rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
-          </div>
-          <div style={{ display: 'flex', gap: 10 }}>
+
+          <div style={{ display: 'flex', gap: 16 }}>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Team</label>
+              <select className="input" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+                {boot.teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.key} — {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="field" style={{ flex: 1 }}>
               <label>Priority</label>
               <select className="input" value={priority} onChange={(e) => setPriority(Number(e.target.value))}>
@@ -105,7 +119,7 @@ export function CreateIssueDialog() {
               </select>
             </div>
             <div className="field" style={{ flex: 1 }}>
-              <label>Project (optional)</label>
+              <label>Project</label>
               <select className="input" value={projectId} onChange={(e) => setProjectId(e.target.value)}>
                 <option value="">None</option>
                 {boot.projects.map((p) => (
@@ -116,13 +130,19 @@ export function CreateIssueDialog() {
               </select>
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
-            <button className="btn" onClick={closeCreateDialog}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" disabled={!title.trim() || submitting} onClick={submit}>
-              Create issue <Kbd>⌘⏎</Kbd>
-            </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 20 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--ink-faint)' }}>
+              It lands in {defaultState?.name ?? 'the first state'} for a human to sort.
+            </span>
+            <div style={{ display: 'flex', gap: 18, alignItems: 'center' }}>
+              <button className="btn-quiet" onClick={closeCreateDialog}>
+                Cancel esc
+              </button>
+              <button className="btn btn-primary" disabled={!title.trim() || submitting} onClick={submit}>
+                Open it ⌘⏎
+              </button>
+            </div>
           </div>
         </Dialog.Content>
       </Dialog.Portal>
