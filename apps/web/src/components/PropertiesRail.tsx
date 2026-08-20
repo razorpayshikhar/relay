@@ -1,6 +1,6 @@
 import { StateIcon, PriorityIcon } from './icons'
 import { Avatar, AgentDiamond, ProvenanceBadge } from './Avatar'
-import { LabelPill } from './primitives'
+import { LabelChip } from './primitives'
 import { StatusMenu, PriorityMenu, AssigneeMenu, DelegateMenu, LabelMenu } from './PropertyMenus'
 import { PropertyMenu } from './PropertyMenu'
 import { DelegateToClaudeCode } from './DelegateToClaudeCode'
@@ -123,7 +123,7 @@ export function PropertiesRail({
         <LabelMenu
           trigger={
             <button className="icon-btn" style={{ flexWrap: 'wrap' }}>
-              {labels.length ? labels.map((l) => <LabelPill key={l.id} label={l} />) : 'None'}
+              {labels.length ? labels.map((l) => <LabelChip key={l.id} label={l} />) : 'None'}
             </button>
           }
           labels={boot.labels}

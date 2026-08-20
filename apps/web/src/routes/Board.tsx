@@ -9,7 +9,7 @@ import type { WorkItem } from '../lib/types'
 import { sortOrderNum } from '../lib/types'
 import { StateIcon, PriorityIcon } from '../components/icons'
 import { Avatar, AgentDiamond } from '../components/Avatar'
-import { LabelPill } from '../components/primitives'
+import { LabelChip } from '../components/primitives'
 import { EmptyState, ListSkeleton } from '../components/primitives'
 
 /**
@@ -170,7 +170,7 @@ export function Board({ team }: { team?: string }) {
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                         <PriorityIcon priority={item.priority} />
                         {item.labels.map((l) => (
-                          <LabelPill key={l.id} label={l} />
+                          <LabelChip key={l.id} label={l} />
                         ))}
                         {item.blocked && (
                           <span className="pill" style={{ color: 'var(--red)' }}>

@@ -11,25 +11,74 @@ import type { WorkItem } from '../lib/types'
 import { IssueRow, type ActiveMenu } from '../components/IssueRow'
 import { GroupHeader } from '../components/GroupHeader'
 import { BulkBar } from '../components/BulkBar'
-import { EmptyState, ListSkeleton } from '../components/primitives'
+import { EmptyState, PageHead, ScreenSkeleton, StatNumeral } from '../components/primitives'
+import { countWord } from './Inbox'
 
 export type IssueScope = 'all' | 'active' | 'backlog' | 'mine' | 'triage'
 
-const SCOPE_TITLE: Record<IssueScope, string> = {
-  all: 'All issues',
-  active: 'Active issues',
-  backlog: 'Backlog',
-  mine: 'My Issues',
-  triage: 'Triage',
+interface AttentionRow {
+  id: string
+  kind: string
+  ref: any
+  score: string
 }
 
+/** Gold flags on a ledger row — the kinds that mean a human is needed. */
+const FLAG_LABEL: Record<string, string> = {
+  handoff: 'handoff',
+  review_unit: 'review',
+  draft_confirm: 'draft',
+  dependency_request: 'dependency',
+  agent_blocker: 'blocked',
+  incident_triage: 'incident',
+}
+
+/** "Ten open threads, three want you." — declarative, counted, derived. The
+ * `\n` is a deliberate line break: the mockup sets the headline over two
+ * lines and the rhythm depends on it. */
+function headline(scope: IssueScope, open: number, wanting: number): string {
+  switch (scope) {
+    case 'mine':
+      return open === 1 ? 'One thread is yours.' : `${countWord(open)} threads are yours.`
+    case 'triage':
+      return open === 1 ? 'One thread wants triage.' : `${countWord(open)} threads want triage.`
+    case 'backlog':
+      return `${countWord(open)} in the backlog.`
+    case 'active':
+      return `${countWord(open)} in flight.`
+    default: {
+      const threads = `${countWord(open)} open thread${open === 1 ? '' : 's'},`
+      if (wanting === 0) return `${threads}\nnothing wants you.`
+      return `${threads}\n${countWord(wanting).toLowerCase()} want${wanting === 1 ? 's' : ''} you.`
+    }
+  }
+}
+
+const SCOPE_EYEBROW: Record<IssueScope, string> = {
+  all: '',
+  active: 'In flight',
+  backlog: 'The backlog',
+  mine: 'Assigned to you',
+  triage: 'Waiting on triage',
+}
+
+/**
+ * "The ledger" — every thread, grouped by workflow state, on hairlines.
+ *
+ * Head: today's date as a tracked micro-label, a declarative counted
+ * headline, and a stat row (top score · delegated · mean trust) in serif
+ * numerals. Rows carry identifier · title · gold flag · owner · age, and
+ * expand inline via the caret on the identifier.
+ */
 export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: string }) {
   const { data: boot } = useBootstrap()
   const { currentUser, openCreateDialog, pushToast } = useStore()
   const [items, setItems] = useState<WorkItem[]>([])
+  const [attention, setAttention] = useState<AttentionRow[]>([])
   const [loading, setLoading] = useState(true)
   const [firstLoad, setFirstLoad] = useState(true)
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [activeMenu, setActiveMenu] = useState<{ itemId: string; menu: ActiveMenu } | null>(null)
   const selection = useSelection()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -43,6 +92,9 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
         setLoading(false)
         setFirstLoad(false)
       })
+    apiGet<{ items: AttentionRow[] }>('/api/inbox')
+      .then((r) => setAttention(r.items ?? []))
+      .catch(() => {})
   }
 
   useEffect(() => {
@@ -50,7 +102,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [team])
-  useLiveRefresh(['work_item'], load)
+  useLiveRefresh(['work_item', 'attention'], load)
 
   const currentUserId = boot.users.find((u) => u.handle === currentUser)?.id
 
@@ -68,6 +120,17 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
 
   const stateById = new Map(boot.states.map((s) => [s.id, s]))
   const teamById = new Map(boot.teams.map((t) => [t.id, t]))
+
+  // A thread's gold flag: `blocked` wins, otherwise the kind of the
+  // highest-scoring attention item pointing at it.
+  const flagByItemId = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const a of [...attention].sort((x, y) => Number(x.score) - Number(y.score))) {
+      const wid = a.ref?.workItemId
+      if (wid && FLAG_LABEL[a.kind]) m.set(wid, FLAG_LABEL[a.kind])
+    }
+    return m
+  }, [attention])
 
   const groups = new Map<string, WorkItem[]>()
   for (const item of scoped) {
@@ -124,6 +187,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
     },
     escape: () => {
       if (activeMenu) setActiveMenu(null)
+      else if (expandedId) setExpandedId(null)
       else if (selection.count > 0) selection.clear()
     },
     'issue.status': () => focusedId && !activeMenu && setActiveMenu({ itemId: focusedId, menu: 'status' }),
@@ -137,46 +201,63 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
     },
   })
 
-  if (firstLoad) {
-    return (
-      <div>
-        <div style={{ padding: '16px 16px 8px' }}>
-          <h1 style={{ fontSize: 15, fontWeight: 590, margin: 0, color: 'var(--text-primary)' }}>{SCOPE_TITLE[scope]}</h1>
-        </div>
-        <ListSkeleton />
-      </div>
-    )
-  }
+  if (firstLoad) return <ScreenSkeleton />
 
   const selectedItems = [...selection.selected].map((id) => itemsById.get(id)).filter(Boolean) as WorkItem[]
   const commonTeamId = selectedItems.length > 0 && selectedItems.every((i) => i.team_id === selectedItems[0].team_id) ? selectedItems[0].team_id : null
   const bulkStatusOptions = commonTeamId ? boot.states.filter((s) => s.team_id === commonTeamId) : null
 
+  const closed = new Set(['completed', 'canceled'])
+  const openCount = scoped.filter((i) => !closed.has(stateById.get(i.state_id)?.category ?? '')).length
+  const wantingCount = [...flagByItemId.keys()].filter((id) => itemsById.has(id)).length
+  const delegatedCount = scoped.filter((i) => i.delegate_agent_id).length
+  const topScore = attention.length ? Math.max(...attention.map((a) => Number(a.score))) : null
+  const meanTrust = boot.agents.length
+    ? Math.round(boot.agents.reduce((s, a) => s + Number(a.trust_score), 0) / boot.agents.length)
+    : null
+
+  const today = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
+  const eyebrow = [SCOPE_EYEBROW[scope], team, today].filter(Boolean).join(' · ')
+
   return (
-    <div ref={containerRef}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 16px 8px' }}>
-        <h1 style={{ fontSize: 15, fontWeight: 590, margin: 0, color: 'var(--text-primary)' }}>
-          {SCOPE_TITLE[scope]}
-          {team && <span style={{ color: 'var(--text-faint)', fontWeight: 400 }}> · {team}</span>}
-        </h1>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {loading && <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>syncing…</span>}
-          <button className="btn btn-primary" onClick={() => openCreateDialog({ teamId: team ? boot.teams.find((t) => t.key === team)?.id : undefined })}>
-            New issue
-          </button>
-        </div>
-      </div>
+    <div ref={containerRef} className="screen">
+      <PageHead
+        eyebrow={eyebrow}
+        size={46}
+        pad={30}
+        title={headline(scope, openCount, wantingCount)
+          .split('\n')
+          .map((line, i, all) => (
+            <span key={i}>
+              {line}
+              {i < all.length - 1 && <br />}
+            </span>
+          ))}
+        aside={
+          <>
+            {topScore != null && <StatNumeral value={topScore.toFixed(1)} label="top score" />}
+            <StatNumeral value={delegatedCount} label="delegated" />
+            {meanTrust != null && <StatNumeral value={meanTrust} label="mean trust" />}
+          </>
+        }
+      />
+
+      {loading && <div className="micro" style={{ paddingTop: 16 }}>Syncing…</div>}
 
       {scoped.length === 0 && (
         <EmptyState
-          icon="✓"
-          title={scope === 'triage' ? 'Triage is empty' : 'No issues here'}
+          eyebrow={scope === 'triage' ? 'Triage' : 'The ledger'}
+          title={scope === 'triage' ? 'Nothing waiting on triage.' : 'No threads here yet.'}
           description={
             scope === 'triage'
-              ? 'New tickets from Slack drafts and incidents will show up here for review.'
-              : 'Nothing matches this view yet — create one, or check back once agents start filing work.'
+              ? 'Tickets drafted from Slack threads and incidents land here for a human to sort before anyone works them.'
+              : 'Nothing matches this view. Open one yourself, or wait for a delegate to file work into the ledger.'
           }
-          action={<button className="btn btn-primary" onClick={() => openCreateDialog({})}>New issue</button>}
+          action={
+            <button className="btn btn-primary" onClick={() => openCreateDialog({})}>
+              New thread
+            </button>
+          }
         />
       )}
 
@@ -185,11 +266,11 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
         const t = state ? teamById.get(state.team_id) : undefined
         const rows = groups.get(stateId)!
         return (
-          <div key={stateId}>
+          <section key={stateId}>
             <GroupHeader
-              color={state?.color ?? 'var(--gray)'}
               label={`${t ? `${t.key} · ` : ''}${state?.name ?? 'Unknown'}`}
               count={rows.length}
+              category={state?.category}
               onCreate={() => openCreateDialog({ teamId: state?.team_id })}
             />
             {rows.map((item) => (
@@ -199,9 +280,12 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
                 boot={boot}
                 focused={focusedId === item.id}
                 selected={selection.isSelected(item.id)}
+                expanded={expandedId === item.id}
+                flag={item.blocked ? 'blocked' : (flagByItemId.get(item.id) ?? null)}
                 activeMenu={activeMenu?.itemId === item.id ? activeMenu.menu : null}
                 onSetActiveMenu={(m) => setActiveMenu(m ? { itemId: item.id, menu: m } : null)}
                 onOpen={() => navigate(`/issue/${item.identifier}`)}
+                onToggleExpand={() => setExpandedId((cur) => (cur === item.id ? null : item.id))}
                 onClick={(e) => {
                   if (e.shiftKey) {
                     selection.extendTo(item.id, orderedIds)
@@ -216,9 +300,9 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
                   setFocusedId(item.id)
                   navigate(`/issue/${item.identifier}`)
                 }}
-                onChangeState={(stateId) => {
-                  const s = boot.states.find((x) => x.id === stateId)
-                  applyPatch(item.id, { state_id: stateId } as any, { stateId, category: s?.category })
+                onChangeState={(nextStateId) => {
+                  const s = boot.states.find((x) => x.id === nextStateId)
+                  applyPatch(item.id, { state_id: nextStateId } as any, { stateId: nextStateId, category: s?.category })
                 }}
                 onChangePriority={(priority) => applyPatch(item.id, { priority } as any, { priority })}
                 onChangeAssignee={(assigneeUserId) => applyPatch(item.id, { assignee_user_id: assigneeUserId } as any, { assigneeUserId })}
@@ -229,7 +313,7 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
                 }}
               />
             ))}
-          </div>
+          </section>
         )
       })}
 
@@ -240,19 +324,19 @@ export function IssueList({ scope = 'all', team }: { scope?: IssueScope; team?: 
         onSetStatus={async (stateId) => {
           const s = boot.states.find((x) => x.id === stateId)
           await Promise.all(selectedItems.map((i) => patchItem(i.id, { stateId, category: s?.category })))
-          pushToast(`Updated status for ${selectedItems.length} issue${selectedItems.length === 1 ? '' : 's'}`)
+          pushToast(`Moved ${selectedItems.length} thread${selectedItems.length === 1 ? '' : 's'}`)
           load()
         }}
         onSetPriority={async (priority) => {
           await Promise.all(selectedItems.map((i) => patchItem(i.id, { priority })))
-          pushToast(`Updated priority for ${selectedItems.length} issue${selectedItems.length === 1 ? '' : 's'}`)
+          pushToast(`Repriced ${selectedItems.length} thread${selectedItems.length === 1 ? '' : 's'}`)
           load()
         }}
         onAddLabel={async (labelId) => {
           await Promise.all(
             selectedItems.map((i) => patchItem(i.id, { labelIds: [...new Set([...i.labels.map((l) => l.id), labelId])] })),
           )
-          pushToast(`Added label to ${selectedItems.length} issue${selectedItems.length === 1 ? '' : 's'}`)
+          pushToast(`Labelled ${selectedItems.length} thread${selectedItems.length === 1 ? '' : 's'}`)
           load()
         }}
         onClear={selection.clear}
