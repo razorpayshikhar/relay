@@ -29,6 +29,36 @@ export class AgentRunGuardError extends Error {
 /** Owners a coding agent must never be able to push to, at any autonomy level. */
 export const FORBIDDEN_OWNERS = ['razorpay'] as const
 
+/**
+ * The one deliberate hole in `FORBIDDEN_OWNERS`, opened on an explicit,
+ * informed decision by the repo owner for the DCS dynamic-proto-registry work.
+ *
+ * It is a single `owner/name`, not a pattern — widening this to `razorpay/*`
+ * would defeat the guard entirely. Reaching it still requires everything else:
+ * `GITHUB_MODE=real`, `RELAY_AGENT_AUTONOMY=pr`, a non-default branch, and
+ * `RELAY_ALLOW_REAL_REPO` naming this exact repo, so no default configuration
+ * and no stray click can push here. PRs land as **drafts** (see
+ * `openAsDraft`) — an agent-authored change to production config
+ * infrastructure should not be requesting review from the org the moment it
+ * appears.
+ */
+export const OPT_IN_REAL_REPOS = ['razorpay/dcs'] as const
+
+/** True only when the operator named this exact repo in `RELAY_ALLOW_REAL_REPO`. */
+export function isOptedInRealRepo(repo: string, allowEnv: string | undefined): boolean {
+  const full = normalizeRepo(repo).toLowerCase()
+  if (!OPT_IN_REAL_REPOS.includes(full as (typeof OPT_IN_REAL_REPOS)[number])) return false
+  return (allowEnv ?? '')
+    .split(',')
+    .map((s) => normalizeRepo(s).toLowerCase())
+    .includes(full)
+}
+
+/** Agent-authored PRs on an opted-in real repo open as drafts, always. */
+export function openAsDraft(repo: string): boolean {
+  return OPT_IN_REAL_REPOS.includes(normalizeRepo(repo).toLowerCase() as (typeof OPT_IN_REAL_REPOS)[number])
+}
+
 /** Used when nothing safe can be resolved from the environment. */
 export const DEFAULT_SANDBOX_REPO = 'razorpayshikhar/relay-agent-sandbox'
 
@@ -58,8 +88,12 @@ function parseRepo(repo: string, label: string): { owner: string; name: string; 
   return { owner: parts[0]!, name: parts[1]!, full }
 }
 
-function assertOwnerAllowed(repo: string, label: string): void {
+function assertOwnerAllowed(repo: string, label: string, allowEnv = process.env.RELAY_ALLOW_REAL_REPO): void {
   const { owner, full } = parseRepo(repo, label)
+  // The narrow, explicitly-opted-in exception. Checked before the owner block so
+  // the allowlist can override it — and only ever for an exact repo the operator
+  // named in the environment.
+  if (isOptedInRealRepo(full, allowEnv)) return
   if (FORBIDDEN_OWNERS.includes(owner.toLowerCase() as (typeof FORBIDDEN_OWNERS)[number])) {
     throw new AgentRunGuardError(
       'repo_forbidden',
