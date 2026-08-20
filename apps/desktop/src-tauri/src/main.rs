@@ -17,8 +17,12 @@ use tauri::utils::config::Color;
 use tauri::webview::PageLoadEvent;
 use tauri::{LogicalSize, TitleBarStyle, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-/// `--bg-app` from apps/web/src/styles/tokens.css.
-const CANVAS: Color = Color(0x08, 0x09, 0x0a, 0xff);
+/// `--paper` from apps/web/src/styles/tokens.css, Atelier dark theme — the same
+/// value `AppShell` paints, so the transparent title bar reads as one surface
+/// with the content instead of showing a seam. Dark is the app's default theme;
+/// a window opened while the persisted theme is light repaints in `INIT_SCRIPT`
+/// before first layout.
+const CANVAS: Color = Color(0x12, 0x12, 0x14, 0xff);
 const DEFAULT_SIZE: (f64, f64) = (1440.0, 900.0);
 const MIN_SIZE: (f64, f64) = (960.0, 620.0);
 const DEV_URL_FALLBACK: &str = "http://localhost:5173";
@@ -27,14 +31,24 @@ const DEV_URL_FALLBACK: &str = "http://localhost:5173";
 /// first layout — `tokens.css` is imported from the JS bundle, so without this
 /// the first painted frame is white even once the window is visible. Also flags
 /// the runtime for `apps/web`'s `lib/desktop.ts`.
+/// Mirrors `--paper` for both Atelier themes, and the `relay:theme` storage key
+/// that `apps/web/src/lib/theme.ts` persists. Reading it here means a window
+/// reopened in light mode does not flash dark before React mounts.
 const INIT_SCRIPT: &str = r#"
 ;(function () {
   window.__RELAY_DESKTOP__ = true;
+  var PAPER = { dark: '#121214', light: '#fbfaf7' };
+  var theme = 'dark';
+  try {
+    if (localStorage.getItem('relay:theme') === 'light') theme = 'light';
+  } catch (e) {
+    /* storage blocked — fall back to the default theme */
+  }
   var paint = function () {
     var html = document.documentElement;
     if (!html) return;
-    html.style.background = '#08090a';
-    html.style.colorScheme = 'dark';
+    html.style.background = PAPER[theme];
+    html.style.colorScheme = theme;
   };
   paint();
   document.addEventListener('DOMContentLoaded', paint);
