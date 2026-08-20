@@ -1,13 +1,37 @@
 {
-  "answer": "**Filed and triaged.** Ten issues opened across Payments, Platform and Checkout and moved out of Backlog. Eight got an accountable human; four were delegated to an agent — **PAY-1** to `claude-payments`, **PLT-1** and **PLT-2** to `claude-platform`, **CHK-2** to `claude-code`.\n\n**Landed.** **PAY-4** (token rotation backoff) and **CHK-3** (Safari address autofill) are Done.\n\n**Moving.** **PAY-1**, **PAY-2**, **PAY-3**, **PLT-1** and **CHK-1** are In Progress. Agents reported three progress notes: `claude-payments` raised the retry ceiling to 6 and added jitter on PAY-1, `claude-platform` catalogued 31 call sites that relied on the old auth-client throw on PLT-1, `claude-code` reproduced the coupon stacking bug on CHK-2.\n\n**Blocked.** `claude-payments` raised **PLT-4** against Platform, which blocked **PAY-2**.\n\n**Handed back.** `claude-platform` gave **PLT-2** back rather than guessing — it thinks the burst bucket and the sustained ceiling are enforced by different replicas.\n\nTwo decisions are still open and both are Kousik's.",
+  "answer": "**Filed and triaged.** Ten issues opened across Payments, Platform and Checkout and moved out of Backlog. Eight got an accountable human; four were delegated to an agent — **PAY-1** to `claude-payments`, **PLT-1** and **PLT-2** to `claude-platform`, **CHK-2** to `claude-code`.\n\n**Landed.** **PAY-4** (token rotation backoff) and **CHK-3** (Safari address autofill) are Done.\n\n**Moving.** **PAY-1**, **PAY-2**, **PAY-3**, **PLT-1** and **CHK-1** are In Progress. Agents reported three progress notes: `claude-payments` raised the retry ceiling to 6 and added jitter on PAY-1, `claude-platform` catalogued 31 call sites that relied on the old auth-client throw on PLT-1, `claude-code` reproduced the coupon stacking bug on CHK-2.\n\n**Blocked.** `claude-payments` raised **PLT-4** against Platform, which blocked **PAY-2**.\n\n**Handed back.** `claude-platform` gave **PLT-2** back rather than guessing — it thinks the burst bucket and the sustained ceiling are enforced by different replicas.\n\nBoth decisions today's activity raised — the PLT-4 dependency and the PLT-2 handoff — are sitting with Kousik.",
   "citations": [
-    { "identifier": "PAY-4", "why": "moved to Done today" },
-    { "identifier": "CHK-3", "why": "moved to Done today" },
-    { "identifier": "PLT-4", "why": "raised today, and it is what blocked PAY-2" },
-    { "identifier": "PLT-2", "why": "handed back to a human by claude-platform today" }
+    {
+      "identifier": "PAY-4",
+      "why": "moved to Done today"
+    },
+    {
+      "identifier": "CHK-3",
+      "why": "moved to Done today"
+    },
+    {
+      "identifier": "PLT-4",
+      "why": "raised today, and it is what blocked PAY-2"
+    },
+    {
+      "identifier": "PLT-2",
+      "why": "handed back to a human by claude-platform today"
+    }
   ],
   "actions": [
-    { "label": "Open the two waiting decisions", "kind": "navigate", "payload": { "to": "/inbox" } },
-    { "label": "Open PLT-2", "kind": "navigate", "payload": { "identifier": "PLT-2" } }
+    {
+      "label": "Open the waiting decisions",
+      "kind": "navigate",
+      "payload": {
+        "to": "/inbox"
+      }
+    },
+    {
+      "label": "Open PLT-2",
+      "kind": "navigate",
+      "payload": {
+        "identifier": "PLT-2"
+      }
+    }
   ]
 }
