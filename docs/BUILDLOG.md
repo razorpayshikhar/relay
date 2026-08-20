@@ -777,3 +777,180 @@ and both themes were checked visually, not just compiled. `pnpm verify` green:
 you") because `attention_items.score` is never populated — tracked separately;
 until then the "Wants you" screen is empty on a fresh seed. Delegates show
 "Never seen"/0 sessions until a demo flow or a real agent session runs.
+
+---
+
+## Ask Relay — the in-app AI surface (2026-08-20)
+
+The gap this closes, in the user's words: *"I do not think there is anything AI
+in built that I can use. Like ye we have the UI, but what are we even
+achieving."* They were right. Relay had six real LLM callsites and **every one
+fired from a webhook or a cron**; the only AI a human could trigger by hand was
+"Generate" on Reports. There was no way to point AI at a question.
+
+**`POST /api/ask` + `#/ask`.** Deliberately dull, because it has to work on
+stage:
+
+```
+question → assemble a bounded slice of Postgres → ONE zod-validated LLM call
+         → drop every citation/action the graph does not support → return
+```
+
+No tool calling, no agent loop, no writes on the answer path.
+
+### Context assembly — `apps/server/src/ask/context.ts`
+
+Selection, not truncation. Issues are scored against the question (named
+identifier ≫ focused project ≫ focused team ≫ blocked ≫ wants-a-human ≫ open ≫
+priority ≫ recency), the top slice is taken, and then the far end of every
+dependency link is pulled in so "blocked by PLT-4" always resolves to a real
+row. Comments are attached only to the issues the question is actually about.
+Focus is derived from the question: `PAY-3`-shaped refs (only if they exist),
+team keys and names, project names (all significant words present counts —
+"the payments launch" → Payments Launch), agent names, people, and a
+today/recent timeframe switch that changes the event window.
+
+Three rules worth keeping if this is ever extended:
+
+1. **No uuids in the prompt.** Everything is referred to by the handle a human
+   would use: `PAY-3`, `ridham`, `claude-platform`, and `A1`/`A2` for pending
+   decisions. Smaller prompt, and — more importantly — a proposed action can
+   only ever name something the server already resolved. The `AskIndex` (name →
+   row id) is built alongside the context and never leaves the server.
+2. **Say what was left out.** `context.notes` carries the honest limits *into
+   the prompt* ("28 of 41 issues included", "attention scores read 0 because the
+   ranking function is not yet wired into the reducers", "Relay has no
+   CODEOWNERS, git-blame or calendar ingestion"). `included` counts come back in
+   the response, are logged on every request, and are rendered under the answer.
+3. **Bounded.** Caps on issues (28), events (70 today / 30 recent), decisions
+   (15), review units (12), comments (3 per issue on 8 issues), description and
+   comment lengths. A full seeded workspace assembles to ~13.5KB of JSON.
+
+### The trust boundary — `apps/server/src/ask/actions.ts`
+
+**Relay executes; the model only proposes.** `actions[]` renders as buttons a
+human clicks, each mapping to an *existing* endpoint (`POST /api/items`,
+`PATCH /api/items/:id`, `POST /api/attention/:id/resolve`, or a route change).
+Before any of it reaches the browser the server re-validates every payload
+against the graph: an unknown issue, handle, agent, team, workflow state or
+attention ref is **dropped, not repaired**. `navigate` is restricted to nine
+known routes so it can't become an arbitrary-URL primitive. Citations are
+sanitised the same way — they render as links, so a citation to a
+non-existent issue would be a dead link. Drop counts are logged.
+
+The consequence, which is the honest part of the demo: clicking a proposed
+action appends a normal `ui.item.*` event **attributed to the human**, exactly
+as if they had used the property menu. Verified live — clicking "Ask
+claude-payments for a first pass" produced
+`ui.item.delegated · actor_id=shikhar` and nothing else.
+
+### `LLMPort.ask` in both adapters
+
+Follows the established pattern: `Callsite` + `TEMPLATES` entry in
+`llm/prompts.ts`, an `askOutputSchema` in `packages/shared/src/llm.ts`, one line
+each in `llm/fixture.ts` and `llm/real.ts`. `pnpm --filter @relay/server
+llm:smoke ask` exercises it live and assembles its context from the real
+`DATABASE_URL` rather than a stub, so the smoke run sends the actual prompt.
+
+**Deviation — ask fixtures are keyed off the question, not the input hash.**
+The other seven callsites key on `sha256(canonicalize(input))`, which is exactly
+right for them: a fixture recorded from a real run matches byte-for-byte on
+replay. `ask` cannot work that way — its input *embeds a live slice of
+Postgres*, so the hash changes the moment anything in the workspace changes and
+a recorded key would never be hit twice. Ask fixtures are therefore readable
+slug files (`fixtures/llm/ask/blocking-payments-launch.json`) selected by token
+overlap against the question — ≥60% of the *fixture's* tokens must appear, so a
+narrow fixture (`review-pay-3`) never answers about a different issue, and ties
+break deterministically. The hash lookup still runs **first**, so
+`RECORD_FIXTURES=1` behaves identically to every other callsite, and the seven
+existing callsites' keys are untouched (there is still a test pinning
+`canonicalize`).
+
+**`default.json` states the limit instead of guessing.** An unanswered question
+in sim mode gets "I don't have a recorded answer for that one… sim mode answers
+from `fixtures/llm/ask/`; start the server with `LLM_MODE=real` and the same
+context goes to the authenticated `claude` CLI." That is the mockup's register —
+state the limit plainly, in the product — and it beats a canned non-answer
+dressed up as insight.
+
+### Seed enrichment (required, not gold-plating)
+
+The five demo questions could not have *specific, true* answers against the old
+seed: ten unowned Todos, no projects with members, no blockers, no links, no
+decisions. Enriched entirely through **existing event types**, so nothing is
+inserted directly and `pnpm rebuild` still reproduces it:
+
+- per-team leads (PAY→ridham, PLT→kousik, CHK→ananya) and per-project leads
+- 10 issues with real descriptions, assignees, priorities, project membership and
+  a Backlog→current transition each (so the ledger has actual history)
+- 4 delegations, 3 agent sessions with progress notes, 4 comments
+- `mcp.handoff` on PLT-2 — claude-platform gives it back with a hypothesis
+- `pipeline.dependency.created` — claude-payments raises PLT-4 against Platform,
+  which blocks PAY-2 (the F6 path, so the cross-team dependency is real, with
+  both link directions and the decision it raised)
+- a capability ledger tuned so the four agents land on visibly *explainable*
+  scores: claude-payments **100**, claude-platform **65**, claude-code **50**
+  (the default — no signal at all), oncall-bot **45**
+
+Side effect worth knowing: the "Wants you" queue is no longer empty on a fresh
+seed (two decisions, both Kousik's) and delegates no longer read "Never seen".
+`attention_items.score` is still 0 — that gap is unchanged and still tracked
+separately; the context says so out loud rather than implying the ranking works.
+
+**Deliberately no PR in the seed.** A `github.pr.opened` event is a live trigger
+for the F3 decomposition pipeline, so seeding one makes the workspace look
+different depending on whether the server happened to be running during
+`pnpm reset` — and stacks a hand-written unit set on top of the pipeline's own.
+PRs enter through the `/demo` panel or the real ingester, which is the authentic
+path and the one the demo drives. (Found the hard way: the first version of the
+enriched seed produced 8 review units and 3 decisions on PAY-3, two generations
+deep, because the dev server was up.)
+
+### UI — `apps/web/src/routes/Ask.tsx`
+
+Atelier grammar throughout: tracked eyebrow, serif question line (the input is
+the display serif, so it reads as a sentence being composed), hairline bands,
+2px radius, `--flag` gold for the actions that write and quiet outline for the
+ones that only navigate — gold means a human is authorising something. Answer
+markdown goes through the existing `Markdown` component (escape by default, only
+`**bold**` and `` `code` ``, every token a React text node, no
+`dangerouslySetInnerHTML`, no `rehype-raw`). Citations are clickable
+identifiers in `--accent`. Loading, empty (with the five suggested questions),
+and error states all present. Relay's own vocabulary — "issues" and "agents",
+never "threads"/"delegates".
+
+Nav entry above Inbox, `g q` in the keymap, and ⌘K carries both a jump-to entry
+and the five suggested questions, which deep-link through `#/ask?q=…` and
+auto-ask on arrival (guarded on the question string, not a mount flag, so
+StrictMode's double-invoked effect can't fire two requests — same class of bug
+as the demo panel's double-poll).
+
+### Verified by using it
+
+All five questions asked in the running app (`:4000` + `:5173`), dark and light,
+plus ⌘K → question → answer, the `?q=` deep link, the unknown-question default
+path, and the error state. Two proposed actions clicked through to real events:
+"Ask claude-payments for a first pass" → `ui.item.delegated` on PAY-3 attributed
+to shikhar; "File it for Checkout anyway" → CHK-4 created in Triage and
+navigated to. Real mode smoked live (`llm:smoke ask`, ~11-15s, claude-sonnet-5)
+on both a scripted and an unscripted question — the model answered from the
+assembled context, cited only real identifiers, and proposed a valid
+`resolve_attention` action using the `A1` ref.
+
+**Gotchas found in the browser, not in the tests:**
+
+- `Markdown` only renders `**bold**` and `` `code` ``. Single-asterisk italics
+  in an authored fixture showed the literal asterisks on screen. Fixed in all
+  five fixtures and now guarded by a test that strips `**` and asserts no `*`
+  survives (plus no headings, no HTML, no markdown links).
+- `(ms/1000).toFixed(1)` renders a 33ms sim answer as "0.0s". Now shows `33ms`
+  under a second.
+- The first draft of the low-trust answer opened with "three of the four sit
+  below the 50 baseline or on it" — claude-platform is at 65. Caught by reading
+  the rendered answer against the real numbers. Rewritten.
+
+`pnpm verify` green — 0 type errors, 63 new tests (27 adapters: the zod schema,
+fixture slug matching, every authored fixture, the real adapter's ask path; 36
+server: the pure helpers, context assembly against a real DB, the action/citation
+sanitizers, and the route including "asking a question appends no event" and "the
+proposed action maps onto an endpoint that really exists").
