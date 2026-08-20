@@ -1,50 +1,80 @@
+/* Relay · Atelier — design tokens.
+ *
+ * Editorial restraint: warm paper-and-ink, hairline rules instead of cards
+ * and shadows, tiny wide-tracked uppercase micro-labels against large serif
+ * display numerals. See docs/design/ATELIER.md and the mockup it decodes,
+ * docs/design/relay-atelier-reference.html (the source of truth).
+ *
+ * This replaced the previous Linear-clone skin wholesale — the old cool-grey
+ * palette (#08090a / #5e6ad2 / 4–12px radii) is gone, not layered over.
+ *
+ * Dual theme. Dark is the default; `data-theme` on <html> selects (see
+ * lib/theme.ts). `:root` carries dark so a document with no attribute set
+ * still paints correctly.
+ */
+
+:root,
+:root[data-theme='dark'] {
+  --paper: #121214;
+  --paper-2: #0e0e10;
+  --ink: #f5f4f1;
+  --ink-2: #cfcdc7;
+  --ink-mute: #9a9893;
+  --ink-faint: #6c6b67;
+  --rule: rgba(255, 255, 255, 0.1);
+  --rule-strong: rgba(255, 255, 255, 0.2);
+  --wash: rgba(255, 255, 255, 0.026);
+  --wash-2: rgba(255, 255, 255, 0.055);
+  --accent: #6e6ad8;
+  --accent-hover: #8f8bea;
+  --flag: #c9a227;
+  --flag-edge: rgba(201, 162, 39, 0.3);
+  --flag-wash: rgba(201, 162, 39, 0.05);
+  --good: #7fa88c;
+  --scrim: rgba(6, 6, 7, 0.72);
+  --lift: 0 40px 100px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme='light'] {
+  --paper: #fbfaf7;
+  --paper-2: #f5f3ee;
+  --ink: #17161a;
+  --ink-2: #403e44;
+  --ink-mute: #6e6c70;
+  /* Reference value is #9A9791 (2.8:1 on --paper). Darkened one step so the
+     micro-label tier clears ~3.7:1 in light mode while staying visibly
+     fainter than --ink-mute — noted in BUILDLOG as a deliberate deviation. */
+  --ink-faint: #84817b;
+  --rule: rgba(23, 22, 26, 0.11);
+  --rule-strong: rgba(23, 22, 26, 0.24);
+  --wash: rgba(23, 22, 26, 0.03);
+  --wash-2: rgba(23, 22, 26, 0.062);
+  --accent: #4f4ac0;
+  --accent-hover: #3d38a8;
+  --flag: #8a6b12;
+  --flag-edge: rgba(138, 107, 18, 0.28);
+  --flag-wash: rgba(138, 107, 18, 0.05);
+  --good: #3f6b4e;
+  --scrim: rgba(23, 22, 26, 0.34);
+  --lift: 0 40px 100px rgba(23, 22, 26, 0.18);
+}
+
 :root {
-  /* Surfaces */
-  --bg-app: #08090a;
-  --bg-sidebar: #0f1011;
-  --bg-raised: #141516;
-  --bg-hover: rgba(255, 255, 255, 0.03);
-  --bg-active: rgba(255, 255, 255, 0.06);
-  --bg-selected: rgba(94, 106, 210, 0.12);
-  --bg-input: #141516;
-  --bg-overlay: rgba(0, 0, 0, 0.5);
+  /* Both faces are self-hosted woff2 via @fontsource (bundled by Vite — no
+     network at runtime, so the desktop app works offline). @fontsource names
+     the variable face 'Inter Tight Variable'; the plain name is kept as a
+     fallback for a system install. */
+  --font-ui: 'Inter Tight Variable', 'Inter Tight', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Instrument Serif', 'Iowan Old Style', Georgia, serif;
+  /* Only for literal code — shell commands, JSON. The design has no
+     monospace UI, so identifiers use tabular-nums Inter Tight instead. */
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace;
 
-  /* Borders */
-  --border-subtle: rgba(255, 255, 255, 0.05);
-  --border-default: #23252a;
-  --border-strong: #34343a;
-  --focus-ring: #5e6ad2;
+  /* 2px is the only radius in the design. It exists as a token so a stray
+     rounded corner is a visible mistake rather than a plausible choice. */
+  --radius: 2px;
 
-  /* Text ladder */
-  --text-primary: #f7f8f8;
-  --text-secondary: #d0d6e0;
-  --text-muted: #8a8f98;
-  --text-faint: #62666d;
-
-  /* Accent & semantic */
-  --accent: #5e6ad2;
-  --accent-hover: #6c78e0;
-  --accent-text: #828fff;
-  --red: #eb5757;
-  --orange: #f2994a;
-  --yellow: #f2c94c;
-  --green: #4cb782;
-  --teal: #26b5ce;
-  --purple: #5e6ad2;
-  --gray: #8a8f98;
-
-  /* Agent identity (Relay addition, AIG-compliant) */
-  --agent: #7c5cff;
-
-  /* Radii */
-  --radius-s: 4px;
-  --radius-m: 6px;
-  --radius-l: 8px;
-  --radius-xl: 12px;
-
-  /* Shadows */
-  --shadow-popover: 0px 8px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-default);
-  --shadow-modal: 0px 16px 48px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-default);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 * {
@@ -55,19 +85,48 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg-app);
-  color: var(--text-primary);
+  background: var(--paper);
+  color: var(--ink);
 }
 
 body {
-  font-family: 'Inter Variable', -apple-system, 'Segoe UI', sans-serif;
-  font-feature-settings: 'cv01', 'ss03';
-  -webkit-font-smoothing: antialiased;
+  font-family: var(--font-ui);
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.45;
+  font-feature-settings: 'tnum', 'cv05';
+  -webkit-font-smoothing: antialiased;
+  transition:
+    background 320ms var(--ease),
+    color 320ms var(--ease);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  color: var(--accent-hover);
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--flag-edge);
+  color: var(--ink);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--rule-strong);
+  border: 3px solid transparent;
+  background-clip: content-box;
 }

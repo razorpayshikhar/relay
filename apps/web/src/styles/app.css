@@ -1,201 +1,651 @@
-/* Shared component styles layered on top of tokens.css design tokens. */
+/* Relay · Atelier — the shared visual vocabulary.
+ *
+ * Every class here exists in the mockup (docs/design/relay-atelier-
+ * reference.html). Rules, not boxes; 2px radius or none; micro-labels in
+ * tracked uppercase against serif display numerals.
+ */
 
-.nav-link {
-  display: block;
-  padding: 6px 10px;
-  border-radius: var(--radius-m);
-  color: var(--text-muted);
-  font-size: 13px;
-  margin-bottom: 2px;
-}
-.nav-link:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.nav-link.active {
-  background: var(--bg-selected);
-  color: var(--text-primary);
+/* ---------------------------------------------------------------- type ---- */
+
+.serif {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
 }
 
-.group-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px 6px;
-  font-size: 12px;
-  font-weight: 590;
-  color: var(--text-muted);
+/* Large serif display numerals — trust scores, attention scores, stat rows. */
+.num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* The single most common size in the design: 10.5px uppercase, 0.14em. */
+.micro {
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
-  letter-spacing: 0.02em;
+  color: var(--ink-faint);
 }
 
-.issue-row {
-  display: grid;
-  grid-template-columns: 64px 1fr auto auto auto;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border-subtle);
-  cursor: pointer;
-  font-size: 13px;
+.micro-tight {
+  font-size: 9.5px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
 }
-.issue-row:hover {
-  background: var(--bg-hover);
+
+.micro-lead {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-mute);
+}
+
+.display {
+  font-family: var(--font-display);
+  font-size: 44px;
+  line-height: 1.04;
+  letter-spacing: -0.015em;
+  margin: 0;
+  color: var(--ink);
+  text-wrap: pretty;
 }
 
 .identifier {
-  color: var(--text-faint);
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
+.mono {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+/* --------------------------------------------------------------- layout ---- */
+
+/* Hairline separators. `.rule` is the workhorse; `.rule-strong` sits under a
+   page headline. Both are 1px divs rather than borders so they can flex
+   inside a label row (see `.band`). */
+.rule,
+.rule-strong {
+  height: 1px;
+  flex-shrink: 0;
+}
+.rule {
+  background: var(--rule);
+}
+.rule-strong {
+  background: var(--rule-strong);
+}
+
+/* A section label + count, a hairline that eats the remaining width, and an
+   optional note on the right. The mockup's group header, exactly. */
+.band {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding-bottom: 14px;
+}
+.band-note {
   font-size: 11px;
-  font-weight: 590;
-  background: var(--bg-active);
-  color: var(--text-secondary);
+  color: var(--ink-faint);
+}
+
+.screen {
+  padding: 38px 56px 60px;
+}
+
+/* The reading column for prose and threads. */
+.reading {
+  max-width: 660px;
+}
+
+.wash {
+  background: var(--wash);
+}
+
+/* A key/value row separated by a hairline — properties rails, digests,
+   capability tables, scope lists. */
+.prop-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.prop-row > .k {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
   white-space: nowrap;
 }
+.prop-row > .v {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  text-align: right;
+  min-width: 0;
+}
 
-.avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
+/* --------------------------------------------------------------- chrome ---- */
+
+.nav-link {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  cursor: pointer;
+  border-radius: var(--radius);
+  color: var(--ink-mute);
+  transition: color 200ms ease-out;
+}
+.nav-link:hover {
+  color: var(--ink);
+}
+.nav-link.active {
+  color: var(--ink);
+  background: var(--wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nav-link .count {
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------------------------------- action ---- */
+
+/* Primary: ink on paper, inverted. Secondary: transparent with a hairline. */
+.btn {
+  appearance: none;
+  font-family: inherit;
+  font-size: 12px;
+  border-radius: var(--radius);
+  padding: 9px 20px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--ink-mute);
+  border: 1px solid var(--rule);
+  white-space: nowrap;
+  transition:
+    color 160ms ease-out,
+    border-color 160ms ease-out;
+}
+.btn:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+}
+.btn-primary {
+  background: var(--ink);
+  color: var(--paper);
+  border: 1px solid var(--ink);
+}
+.btn-primary:hover:not(:disabled) {
+  color: var(--paper);
+  background: var(--ink-2);
+  border-color: var(--ink-2);
+}
+.btn-flag {
+  color: var(--flag);
+  border-color: var(--flag-edge);
+}
+.btn-flag:hover:not(:disabled) {
+  color: var(--flag);
+  border-color: var(--flag);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn-small {
+  padding: 6px 12px;
+  font-size: 11px;
+}
+
+/* Quiet inline affordance — a tracked micro-label that behaves like a link. */
+.btn-quiet {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  cursor: pointer;
+  transition: color 160ms ease-out;
+}
+.btn-quiet:hover {
+  color: var(--ink);
+}
+
+.back-link {
+  display: inline-block;
+  font-size: 11px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  cursor: pointer;
+  margin-bottom: 30px;
+}
+.back-link:hover {
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------- chips ---- */
+
+/* No pills. A chip is a tracked uppercase micro-label, bare or hairlined. */
+.chip {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: 5px;
   font-size: 10px;
-  font-weight: 600;
-  color: #08090a;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-mute);
+  white-space: nowrap;
+  border-radius: var(--radius);
+}
+.chip-bordered {
+  border: 1px solid var(--rule);
+  padding: 3px 8px;
+}
+.chip-flag {
+  color: var(--flag);
+}
+.chip-flag.chip-bordered {
+  border-color: var(--flag-edge);
+}
+.chip-good {
+  color: var(--good);
+}
+.chip-accent {
+  color: var(--accent);
+}
+.chip-swatch {
+  width: 5px;
+  height: 5px;
   flex-shrink: 0;
 }
 
-.avatar.agent {
-  border-radius: var(--radius-s);
-  color: var(--text-primary);
+/* The gold-edged panel: "a human needs to look at this". Review units,
+   handoffs, anything awaiting a decision. */
+.flag-panel {
+  border: 1px solid var(--flag-edge);
+  background: var(--flag-wash);
+  padding: 24px 26px;
 }
 
-.card {
-  background: var(--bg-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-l);
-  padding: 14px;
-}
-
-.btn {
-  appearance: none;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-raised);
-  color: var(--text-primary);
-  border-radius: var(--radius-m);
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 540;
-  cursor: pointer;
-}
-.btn:hover {
-  background: var(--bg-hover);
-}
-.btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
-}
-.btn-primary:hover {
-  background: var(--accent-hover);
-}
-.btn-danger {
-  border-color: var(--red);
-  color: var(--red);
-}
-.btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
+/* --------------------------------------------------------------- inputs ---- */
 
 .input,
 .textarea,
 select.input {
   width: 100%;
-  background: var(--bg-input);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-m);
-  color: var(--text-primary);
-  padding: 6px 10px;
-  font-size: 12px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  color: var(--ink);
+  padding: 8px 10px;
+  font-size: 12.5px;
   font-family: inherit;
+}
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--ink-faint);
+}
+.input:focus,
+.textarea:focus {
+  border-color: var(--rule-strong);
 }
 .textarea {
   resize: vertical;
+  line-height: 1.6;
+}
+
+/* A bare input that reads as running text, not a form control — the thread's
+   "Add to the record…" composer and the palette's query line. */
+.input-bare {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding: 0;
+  resize: vertical;
+}
+.input-bare::placeholder {
+  color: var(--ink-faint);
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 10px;
+  gap: 6px;
+  margin-bottom: 14px;
 }
-.field label {
-  font-size: 11px;
-  color: var(--text-muted);
+.field > label {
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+/* ---------------------------------------------------------------- rows ----- */
+
+/* Ledger row. Hairline-separated, washes on hover, no card, no shadow. */
+.ledger-row {
+  cursor: pointer;
+  border-bottom: 1px solid var(--rule);
+  transition: background 260ms var(--ease);
+}
+.ledger-row:hover,
+.ledger-row.open {
+  background: var(--wash);
+}
+.ledger-row.focused {
+  background: var(--wash);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.ledger-row.selected {
+  background: var(--wash-2);
+}
+.ledger-row-grid {
+  display: grid;
+  grid-template-columns: 74px 1fr auto;
+  align-items: baseline;
+  gap: 26px;
+  padding: 15px 20px 15px 22px;
+}
+.ledger-title {
+  font-size: 15px;
+  color: var(--ink);
+  letter-spacing: -0.006em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A hairline-topped table row — delegates, capability, sessions. */
+.table-row {
+  border-top: 1px solid var(--rule);
+  transition: background 200ms var(--ease);
+}
+.table-row:hover {
+  background: var(--wash);
+}
+
+/* Provenance timeline: elapsed · actor · what was written. */
+.trail-row {
+  display: grid;
+  grid-template-columns: 52px 140px 1fr;
+  gap: 18px;
+  align-items: baseline;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.trail-row .ago {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.trail-row .actor {
+  font-size: 11.5px;
+  color: var(--ink-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trail-row .what {
+  font-size: 13px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+/* Delegate-authored writes carry the indigo edge. */
+.trail-row.by-delegate {
+  box-shadow: inset 2px 0 0 var(--accent);
+  padding-left: 10px;
 }
 
 .feed-line {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 11px;
-  padding: 3px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
+  font-size: 11.5px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-2);
   white-space: pre-wrap;
   word-break: break-word;
+  font-variant-numeric: tabular-nums;
 }
 .feed-line .ts {
-  color: var(--text-faint);
+  color: var(--ink-faint);
 }
 .feed-line .src {
-  color: var(--accent-text);
+  color: var(--accent);
 }
 
-.two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
+/* --------------------------------------------------------------- avatars --- */
+
+.avatar {
+  border-radius: var(--radius);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  font-weight: 500;
+  color: var(--paper);
+  flex-shrink: 0;
 }
 
-.scroll-panel {
-  max-height: 320px;
+/* --------------------------------------------------------------- panels ---- */
+
+/* The nearest thing to a card the design allows: a wash with a hairline.
+   Used where content genuinely needs to be inset (demo panel, digests). */
+.panel {
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 18px 20px;
+}
+
+.popover-menu {
+  background: var(--paper-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--lift);
+  padding: 8px 0;
+  width: 268px;
+  z-index: 1200;
+  animation: atelier-rise 140ms var(--ease);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+  outline: none;
+  transition: background 160ms ease-out;
+}
+.menu-item[data-selected='true'],
+.menu-item[aria-selected='true'],
+.menu-item:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
+.menu-item .hint {
+  margin-left: auto;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: var(--ink-faint);
+}
+
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 1300;
+  animation: atelier-fade 180ms var(--ease);
+}
+
+.dialog-content {
+  position: fixed;
+  top: 110px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 620px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 160px);
   overflow-y: auto;
+  background: var(--paper-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--lift);
+  padding: 30px 34px 26px;
+  z-index: 1301;
+  animation: atelier-rise 180ms var(--ease);
 }
 
-.sim-message {
-  padding: 8px 10px;
-  border-radius: var(--radius-m);
-  background: var(--bg-hover);
-  margin-bottom: 6px;
-  font-size: 12px;
+.dialog-content.peek {
+  width: 900px;
+  top: 8vh;
+  max-height: 84vh;
+  padding: 0;
 }
 
-.sim-pr {
-  padding: 8px 10px;
-  border-radius: var(--radius-m);
-  background: var(--bg-hover);
-  margin-bottom: 6px;
-  font-size: 12px;
+.palette-content {
+  position: fixed;
+  top: 110px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 660px;
+  max-width: calc(100vw - 32px);
+  background: var(--paper-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--lift);
+  z-index: 1301;
+  overflow: hidden;
+  animation: atelier-rise 180ms var(--ease);
 }
 
-/* Loading skeletons (spec §5.11: "skeletons, never spinners") */
+/* "Say what you want…" — the query line is set in the display serif, so the
+   palette reads as a sentence being composed rather than a search box. */
+.palette-input {
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: var(--font-display);
+  font-size: 24px;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  padding: 0;
+}
+.palette-input::placeholder {
+  color: var(--ink-mute);
+  opacity: 1;
+}
+
+.toast-stack {
+  position: fixed;
+  bottom: 24px;
+  left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 1400;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 18px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: var(--paper-2);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--lift);
+  animation: atelier-rise 160ms var(--ease);
+}
+
+/* ---------------------------------------------------------------- board ---- */
+
+.board-col {
+  padding: 0 22px;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.board-col + .board-col {
+  border-left: 1px solid var(--rule);
+}
+.board-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 24px 0 16px;
+}
+.board-drop {
+  flex: 1;
+  min-height: 60px;
+  display: flex;
+  flex-direction: column;
+}
+.board-drop.drag-over {
+  background: var(--wash);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+.board-card {
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  cursor: grab;
+  transition: background 200ms var(--ease);
+}
+.board-card:hover {
+  background: var(--wash);
+}
+.board-card.dragging {
+  opacity: 0.35;
+}
+.board-card-title {
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--ink);
+  margin: 6px 0 8px;
+  text-wrap: pretty;
+}
+
+/* ------------------------------------------------------------- skeletons --- */
+
+/* Skeletons, never spinners — as hairline bars in the wash, so a loading
+   screen still reads as ruled paper. */
 .skeleton {
-  border-radius: var(--radius-s);
-  background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-active) 50%, var(--bg-hover) 75%);
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--wash) 25%, var(--wash-2) 50%, var(--wash) 75%);
   background-size: 200% 100%;
-  animation: relay-skeleton 1.3s ease-in-out infinite;
+  animation: atelier-skeleton 1.4s ease-in-out infinite;
 }
-@keyframes relay-skeleton {
+
+/* ------------------------------------------------------------- keyframes --- */
+
+@keyframes atelier-skeleton {
   0% {
     background-position: 200% 0;
   }
@@ -203,96 +653,34 @@ select.input {
     background-position: -200% 0;
   }
 }
-
-/* Focus-visible rings on interactive elements, per spec's Linear-grade
-   keyboard-driven interaction bar — buttons/inputs/rows/menu items all get
-   a consistent ring rather than relying on inconsistent browser defaults. */
-.btn:focus-visible,
-.input:focus-visible,
-.textarea:focus-visible,
-.issue-row:focus-visible,
-.board-card:focus-visible,
-.menu-item:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.issue-row.focused {
-  background: var(--bg-hover);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-.issue-row.selected {
-  background: var(--bg-selected);
-}
-
-.toast-stack {
-  position: fixed;
-  bottom: 16px;
-  left: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 1000;
-}
-.toast {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 14px;
-  font-size: 12px;
-  box-shadow: var(--shadow-popover);
-  animation: relay-toast-in 120ms ease-out;
-}
-@keyframes relay-toast-in {
+@keyframes atelier-fade {
   from {
     opacity: 0;
-    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+  }
+}
+@keyframes atelier-rise {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
   }
 }
 
-.menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--radius-s);
-  font-size: 13px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  outline: none;
-}
-.menu-item[data-selected='true'],
-.menu-item:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.ws-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
-}
-
+/* Popovers are positioned by Radix, so they must not inherit the centering
+   transform the dialogs use. */
 .popover-menu {
-  background: var(--bg-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow-popover);
-  padding: 8px;
-  width: 260px;
-  z-index: 1200;
-  animation: relay-popover-in 100ms ease-out;
+  animation-name: atelier-rise-plain;
 }
-@keyframes relay-popover-in {
+@keyframes atelier-rise-plain {
   from {
     opacity: 0;
-    transform: translateY(-2px);
+    transform: translateY(-4px);
   }
   to {
     opacity: 1;
@@ -300,139 +688,9 @@ a:focus-visible {
   }
 }
 
-.icon-btn {
-  appearance: none;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-muted);
-  border-radius: var(--radius-m);
-  padding: 4px 6px;
-  font-size: 12px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.icon-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.dialog-overlay {
-  position: fixed;
-  inset: 0;
-  background: var(--bg-overlay);
-  z-index: 1300;
-  animation: relay-fade-in 160ms cubic-bezier(0.25, 0.1, 0.25, 1);
-}
-@keyframes relay-fade-in {
-  from {
-    opacity: 0;
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
-  to {
-    opacity: 1;
-  }
-}
-
-.dialog-content {
-  position: fixed;
-  top: 120px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 560px;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 160px);
-  overflow-y: auto;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow-modal);
-  padding: 18px;
-  z-index: 1301;
-  animation: relay-dialog-in 160ms cubic-bezier(0.25, 0.1, 0.25, 1);
-}
-@keyframes relay-dialog-in {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(-8px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
-  }
-}
-
-.dialog-content.peek {
-  width: 760px;
-  top: 10vh;
-  max-height: 80vh;
-  padding: 0;
-}
-
-.board-column {
-  width: 348px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 200px;
-}
-.board-column-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 590;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  padding: 4px 6px 10px;
-}
-.board-column-drop {
-  flex: 1;
-  min-height: 40px;
-  border-radius: var(--radius-l);
-  padding: 2px;
-}
-.board-column-drop.drag-over {
-  background: var(--bg-hover);
-  outline: 1px dashed var(--border-strong);
-}
-.board-card {
-  background: var(--bg-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-l);
-  padding: 12px;
-  margin-bottom: 8px;
-  cursor: grab;
-}
-.board-card:hover {
-  border-color: var(--border-strong);
-}
-.board-card.dragging {
-  opacity: 0.4;
-}
-.board-card-title {
-  font-size: 13px;
-  font-weight: 510;
-  color: var(--text-primary);
-  margin: 6px 0 8px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.palette-content {
-  position: fixed;
-  top: 120px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 640px;
-  max-width: calc(100vw - 32px);
-  background: var(--bg-raised);
-  border-radius: var(--radius-l);
-  box-shadow: var(--shadow-modal);
-  z-index: 1301;
-  overflow: hidden;
-  animation: relay-dialog-in 160ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }

@@ -1,12 +1,14 @@
 import '../styles/tokens.css'
 import '../styles/app.css'
-import '@fontsource-variable/inter'
-import '@fontsource/jetbrains-mono'
+import '@fontsource-variable/inter-tight'
+import '@fontsource/instrument-serif/400.css'
+import '@fontsource/instrument-serif/400-italic.css'
 import { useEffect, useState } from 'react'
 import { useHashPath, splitPath, matchRoute, navigate } from '../lib/router'
 import { useStore, StoreProvider } from '../lib/store'
 import { useKeymap, installKeymap } from '../lib/keymap'
 import { startWs, getWsStatus, subscribeWsStatus, type WsStatus } from '../lib/ws'
+import { initTheme } from '../lib/theme'
 import { Sidebar } from '../components/Sidebar'
 import { CommandPalette } from '../components/CommandPalette'
 import { ShortcutOverlay } from '../components/ShortcutOverlay'
@@ -24,15 +26,16 @@ import { AgentProfile } from './AgentProfile'
 import { Reports } from './Reports'
 import { DemoPanel } from './DemoPanel'
 
-if (typeof document !== 'undefined') {
-  document.documentElement.setAttribute('data-theme', 'dark')
-}
+// Dark is the default; a persisted choice wins. Idempotent with main.tsx's
+// call, and covers render paths (tests, the peek-only mount) that don't go
+// through main.tsx.
+initTheme()
 
-/** App shell: sidebar + routed content + global overlays (spec §5.3).
- * Routing is a ~60-line hash router (lib/router.tsx) — no react-router
- * dependency for a hackathon build; see phase-2 UI deviations in BUILDLOG.
- * Wraps everything in <StoreProvider> for cross-cutting UI state (palette/
- * peek/toasts/create-dialog/sidebar-collapse/current user). */
+/** App shell: the Atelier aside + routed content + global overlays. Routing is
+ * a ~60-line hash router (lib/router.tsx) — no react-router dependency for a
+ * hackathon build; see BUILDLOG. Wraps everything in <StoreProvider> for
+ * cross-cutting UI state (palette/peek/toasts/create-dialog/sidebar-collapse/
+ * current user). */
 export function AppShell() {
   return (
     <StoreProvider>
@@ -69,7 +72,7 @@ function ShellBody() {
     'nav.allIssues': () => navigate('/issues'),
     'nav.board': () => navigate(team ? `/board?team=${team}` : '/board'),
     'nav.projects': () => navigate('/projects'),
-    'nav.settings': () => pushToast('Settings — not built (stub nav target per spec §5.10)'),
+    'nav.settings': () => pushToast('Settings — not built. The theme toggle and user switcher live at the foot of the aside.'),
     'view.toggleBoard': () => {
       if (path.startsWith('/board')) navigate(team ? `/issues?team=${team}` : '/issues')
       else navigate(team ? `/board?team=${team}` : '/board')
@@ -80,21 +83,16 @@ function ShellBody() {
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: sidebarCollapsed ? '0px 1fr' : '244px 1fr',
+        gridTemplateColumns: sidebarCollapsed ? '0px 1fr' : '268px 1fr',
         height: '100vh',
-        background: 'var(--bg-app)',
-        transition: 'grid-template-columns 120ms ease-out',
+        background: 'var(--paper)',
+        color: 'var(--ink)',
+        transition: 'grid-template-columns 160ms var(--ease)',
       }}
     >
       <div style={{ overflow: 'hidden' }}>{!sidebarCollapsed && <Sidebar path={path} />}</div>
-      <main style={{ overflowY: 'auto', color: 'var(--text-secondary)', position: 'relative' }}>
-        <div
-          title={wsStatus === 'open' ? 'Live updates connected' : wsStatus === 'connecting' ? 'Reconnecting…' : 'Live updates disconnected — falling back to polling'}
-          style={{ position: 'absolute', top: 10, right: 14, display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--text-faint)', zIndex: 5 }}
-        >
-          <span className="ws-dot" style={{ background: wsStatus === 'open' ? 'var(--green)' : wsStatus === 'connecting' ? 'var(--yellow)' : 'var(--red)' }} />
-          {wsStatus === 'open' ? 'live' : wsStatus === 'connecting' ? 'connecting' : 'offline'}
-        </div>
+      <main style={{ overflowY: 'auto', position: 'relative' }}>
+        <LiveDot status={wsStatus} />
         <Content path={path} query={query} />
       </main>
       <CommandPalette />
@@ -102,6 +100,37 @@ function ShellBody() {
       <CreateIssueDialog />
       <PeekModal />
       <ToastStack />
+    </div>
+  )
+}
+
+/** The live-updates indicator: a 4px square, not a glowing dot. Sage when the
+ * socket is open, gold while reconnecting, faint when it has given up and
+ * polling has taken over. */
+function LiveDot({ status }: { status: WsStatus }) {
+  const tone = status === 'open' ? 'var(--good)' : status === 'connecting' ? 'var(--flag)' : 'var(--ink-faint)'
+  return (
+    <div
+      title={
+        status === 'open'
+          ? 'Live updates connected'
+          : status === 'connecting'
+            ? 'Reconnecting…'
+            : 'Live updates disconnected — falling back to polling'
+      }
+      style={{
+        position: 'absolute',
+        top: 18,
+        right: 22,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 7,
+        zIndex: 5,
+        pointerEvents: 'none',
+      }}
+    >
+      <span style={{ width: 4, height: 4, background: tone, display: 'inline-block' }} />
+      <span className="micro-tight">{status === 'open' ? 'live' : status === 'connecting' ? 'connecting' : 'polling'}</span>
     </div>
   )
 }
@@ -127,5 +156,14 @@ function Content({ path, query }: { path: string; query: URLSearchParams }) {
   const agentMatch = matchRoute('/agents/:id', path)
   if (agentMatch) return <AgentProfile id={agentMatch.id} />
 
-  return <div style={{ padding: 24, color: 'var(--text-muted)' }}>Not found.</div>
+  return (
+    <div className="screen">
+      <div className="micro" style={{ marginBottom: 12 }}>
+        No such route
+      </div>
+      <h1 className="display" style={{ fontSize: 40 }}>
+        Nothing at that address.
+      </h1>
+    </div>
+  )
 }

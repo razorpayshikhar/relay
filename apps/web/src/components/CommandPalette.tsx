@@ -5,25 +5,50 @@ import { useBootstrap } from '../lib/bootstrap'
 import { apiGet, apiPost } from '../lib/api'
 import { navigate } from '../lib/router'
 import { useKeymap } from '../lib/keymap'
+import { useTheme } from '../lib/theme'
 import type { WorkItem } from '../lib/types'
 
+interface AttentionItem {
+  id: string
+  kind: string
+  ref: any
+  title: string
+  score: string
+}
+
+const DECIDE_VERB: Record<string, string> = {
+  handoff: 'Widen the scope on',
+  draft_confirm: 'Confirm the draft ticket',
+  review_unit: 'Clear the review unit on',
+  dependency_request: 'Name an owner for',
+  agent_blocker: 'Unblock',
+  incident_triage: 'Triage',
+}
+
 /**
- * `cmd+k` (spec §5.10): fuzzy search over issues + quick actions. cmdk does
- * its own fuzzy scoring against each `Command.Item`'s `value` — no extra
- * fuzzy-matching code needed here. Sections: Create, Navigation, Teams,
- * Agents, Issues (live-fetched), Demo (labeled `demo:`, per spec).
+ * ⌘K. "Say what you want…" — the query line is set in the display serif, so
+ * the palette reads as a sentence being composed rather than a search box.
+ *
+ * Groups follow the mockup: **Decide** (the live attention queue, highest
+ * score first, because the whole product is about what wants a human),
+ * **Go**, **Do**. cmdk does its own fuzzy scoring against each item's
+ * `value` — no extra matching code here.
  */
 export function CommandPalette() {
   const { paletteOpen, setPaletteOpen, openCreateDialog, toggleSidebar, setShortcutsOpen, pushToast } = useStore()
   const { data: boot } = useBootstrap()
+  const { theme, toggle } = useTheme()
   const [items, setItems] = useState<WorkItem[]>([])
+  const [attention, setAttention] = useState<AttentionItem[]>([])
 
   useEffect(() => {
-    if (paletteOpen) {
-      apiGet<{ items: WorkItem[] }>('/api/items')
-        .then((r) => setItems((r.items ?? []).slice(0, 300)))
-        .catch(() => {})
-    }
+    if (!paletteOpen) return
+    apiGet<{ items: WorkItem[] }>('/api/items')
+      .then((r) => setItems((r.items ?? []).slice(0, 300)))
+      .catch(() => {})
+    apiGet<{ items: AttentionItem[] }>('/api/inbox')
+      .then((r) => setAttention(r.items ?? []))
+      .catch(() => {})
   }, [paletteOpen])
 
   // Belt-and-suspenders: while the palette is open, swallow every other
@@ -37,69 +62,96 @@ export function CommandPalette() {
     void fn()
   }
 
+  const heading = (text: string) => (
+    <span
+      style={{
+        fontSize: 9.5,
+        letterSpacing: '0.14em',
+        textTransform: 'uppercase',
+        color: 'var(--ink-faint)',
+        display: 'block',
+        padding: '16px 26px 8px',
+      }}
+    >
+      {text}
+    </span>
+  )
+
   return (
     <Command.Dialog
       open={paletteOpen}
       onOpenChange={setPaletteOpen}
-      label="Command palette"
+      label="Say what you want"
       className="palette-content"
       shouldFilter
       loop
     >
-      <Command.Input
-        autoFocus
-        placeholder="Search issues, jump to a team, run a command…"
-        className="input"
-        style={{ margin: 12, width: 'calc(100% - 24px)' }}
-      />
-      <Command.List style={{ maxHeight: 420, overflowY: 'auto', padding: '0 8px 10px' }}>
-        <Command.Empty style={{ padding: '16px', fontSize: 13, color: 'var(--text-faint)' }}>No results.</Command.Empty>
+      <div style={{ padding: '22px 26px 18px', borderBottom: '1px solid var(--rule)' }}>
+        <Command.Input autoFocus placeholder="Say what you want…" className="palette-input" />
+      </div>
+      <Command.List style={{ maxHeight: 440, overflowY: 'auto', padding: '8px 0 14px' }}>
+        <Command.Empty style={{ padding: '20px 26px', fontSize: 13, color: 'var(--ink-faint)' }}>
+          Nothing matches that.
+        </Command.Empty>
 
-        <Command.Group heading="Create" style={{ padding: '4px 0' }}>
-          <Command.Item className="menu-item" value="new issue create" onSelect={() => run(() => openCreateDialog({}))}>
-            New issue
-          </Command.Item>
-        </Command.Group>
+        {attention.length > 0 && (
+          <Command.Group heading={heading('Decide')}>
+            {[...attention]
+              .sort((a, b) => Number(b.score) - Number(a.score))
+              .map((a) => (
+                <Command.Item
+                  key={a.id}
+                  className="menu-item"
+                  value={`decide ${a.title} ${a.kind}`}
+                  onSelect={() => run(() => navigate('/inbox'))}
+                >
+                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {DECIDE_VERB[a.kind] ? `${DECIDE_VERB[a.kind]} ` : ''}
+                    {a.title}
+                  </span>
+                  <span className="hint">{Number(a.score).toFixed(1)}</span>
+                </Command.Item>
+              ))}
+          </Command.Group>
+        )}
 
-        <Command.Group heading="Navigation" style={{ padding: '4px 0' }}>
-          <Command.Item className="menu-item" value="go to inbox" onSelect={() => run(() => navigate('/inbox'))}>
-            Go to Inbox
+        <Command.Group heading={heading('Go')}>
+          <Command.Item className="menu-item" value="wants you inbox attention decisions" onSelect={() => run(() => navigate('/inbox'))}>
+            Wants you
+            <span className="hint">{attention.length || ''}</span>
           </Command.Item>
-          <Command.Item className="menu-item" value="go to my issues" onSelect={() => run(() => navigate('/my-issues'))}>
-            Go to My Issues
+          <Command.Item className="menu-item" value="the ledger all issues threads" onSelect={() => run(() => navigate('/issues'))}>
+            The ledger
+            <span className="hint">{items.length || ''}</span>
           </Command.Item>
-          <Command.Item className="menu-item" value="go to board" onSelect={() => run(() => navigate('/board'))}>
-            Go to Board
+          <Command.Item className="menu-item" value="the board kanban" onSelect={() => run(() => navigate('/board'))}>
+            The board
           </Command.Item>
-          <Command.Item className="menu-item" value="go to projects" onSelect={() => run(() => navigate('/projects'))}>
-            Go to Projects
+          <Command.Item className="menu-item" value="delegates agents" onSelect={() => run(() => navigate('/agents'))}>
+            Delegates
+            <span className="hint">{boot.agents.length || ''}</span>
           </Command.Item>
-          <Command.Item className="menu-item" value="go to agents" onSelect={() => run(() => navigate('/agents'))}>
-            Go to Agents
+          <Command.Item className="menu-item" value="reports digests the standing record" onSelect={() => run(() => navigate('/reports'))}>
+            Reports
           </Command.Item>
-          <Command.Item className="menu-item" value="go to reports" onSelect={() => run(() => navigate('/reports'))}>
-            Go to Reports
+          <Command.Item className="menu-item" value="projects" onSelect={() => run(() => navigate('/projects'))}>
+            Projects
           </Command.Item>
-          <Command.Item className="menu-item" value="go to triage" onSelect={() => run(() => navigate('/triage'))}>
-            Go to Triage
+          <Command.Item className="menu-item" value="my threads mine assigned to me" onSelect={() => run(() => navigate('/my-issues'))}>
+            My threads
           </Command.Item>
-          <Command.Item className="menu-item" value="toggle sidebar" onSelect={() => run(() => toggleSidebar())}>
-            Toggle sidebar
+          <Command.Item className="menu-item" value="triage" onSelect={() => run(() => navigate('/triage'))}>
+            Triage
           </Command.Item>
-          <Command.Item className="menu-item" value="keyboard shortcuts help" onSelect={() => run(() => setShortcutsOpen(true))}>
-            Show keyboard shortcuts
-          </Command.Item>
-        </Command.Group>
-
-        <Command.Group heading="Teams" style={{ padding: '4px 0' }}>
           {boot.teams.map((t) => (
             <Command.Item
               key={`${t.id}-issues`}
               className="menu-item"
-              value={`team ${t.key} ${t.name} issues`}
+              value={`team ${t.key} ${t.name} ledger`}
               onSelect={() => run(() => navigate(`/issues?team=${t.key}`))}
             >
-              <span style={{ width: 8, height: 8, borderRadius: '50%', background: t.color, display: 'inline-block' }} /> {t.name} issues
+              {t.name} · the ledger
+              <span className="hint">{t.key}</span>
             </Command.Item>
           ))}
           {boot.teams.map((t) => (
@@ -109,25 +161,65 @@ export function CommandPalette() {
               value={`team ${t.key} ${t.name} board`}
               onSelect={() => run(() => navigate(`/board?team=${t.key}`))}
             >
-              <span style={{ width: 8, height: 8, borderRadius: '50%', background: t.color, display: 'inline-block' }} /> {t.name} board
+              {t.name} · the board
+              <span className="hint">{t.key}</span>
             </Command.Item>
           ))}
-        </Command.Group>
-
-        <Command.Group heading="Agents" style={{ padding: '4px 0' }}>
           {boot.agents.map((a) => (
             <Command.Item
               key={a.id}
               className="menu-item"
-              value={`agent ${a.display_name}`}
+              value={`delegate ${a.display_name}`}
               onSelect={() => run(() => navigate(`/agents/${a.name}`))}
             >
-              🤖 {a.display_name}
+              {a.display_name}
+              <span className="hint">delegate</span>
             </Command.Item>
           ))}
         </Command.Group>
 
-        <Command.Group heading="Issues" style={{ padding: '4px 0' }}>
+        <Command.Group heading={heading('Do')}>
+          <Command.Item className="menu-item" value="new thread create issue" onSelect={() => run(() => openCreateDialog({}))}>
+            New thread
+            <span className="hint">c</span>
+          </Command.Item>
+          {boot.teams.map((t) => (
+            <Command.Item
+              key={`standup-${t.id}`}
+              className="menu-item"
+              value={`generate the ${t.key} standup digest report`}
+              onSelect={() =>
+                run(async () => {
+                  pushToast(`Generating the ${t.key} digest…`)
+                  try {
+                    await apiPost('/api/standups/generate', { teamKey: t.key })
+                    navigate('/reports')
+                  } catch (err) {
+                    pushToast(`Digest generation failed: ${err instanceof Error ? err.message : String(err)}`)
+                  }
+                })
+              }
+            >
+              Generate the {t.key} digest
+            </Command.Item>
+          ))}
+          <Command.Item className="menu-item" value="toggle theme light dark" onSelect={() => run(() => toggle())}>
+            Switch to the {theme === 'dark' ? 'light' : 'dark'} theme
+          </Command.Item>
+          <Command.Item className="menu-item" value="toggle sidebar hide aside" onSelect={() => run(() => toggleSidebar())}>
+            Toggle the aside
+            <span className="hint">⌘B</span>
+          </Command.Item>
+          <Command.Item className="menu-item" value="keyboard shortcuts help keys" onSelect={() => run(() => setShortcutsOpen(true))}>
+            Show the keys
+            <span className="hint">?</span>
+          </Command.Item>
+          <Command.Item className="menu-item" value="demo control panel" onSelect={() => run(() => navigate('/demo'))}>
+            Open the demo panel
+          </Command.Item>
+        </Command.Group>
+
+        <Command.Group heading={heading('Open a thread')}>
           {items.map((it) => (
             <Command.Item
               key={it.id}
@@ -135,34 +227,10 @@ export function CommandPalette() {
               value={`${it.identifier} ${it.title}`}
               onSelect={() => run(() => navigate(`/issue/${it.identifier}`))}
             >
-              <span className="identifier">{it.identifier}</span>
-              {it.title}
-            </Command.Item>
-          ))}
-        </Command.Group>
-
-        <Command.Group heading="Demo" style={{ padding: '4px 0' }}>
-          <Command.Item className="menu-item" value="demo: open control panel" onSelect={() => run(() => navigate('/demo'))}>
-            demo: open control panel
-          </Command.Item>
-          {boot.teams.map((t) => (
-            <Command.Item
-              key={`standup-${t.id}`}
-              className="menu-item"
-              value={`demo: generate ${t.key} standup`}
-              onSelect={() =>
-                run(async () => {
-                  pushToast(`Generating ${t.key} standup…`)
-                  try {
-                    await apiPost('/api/standups/generate', { teamKey: t.key })
-                    navigate('/reports')
-                  } catch (err) {
-                    pushToast(`Standup generation failed: ${err instanceof Error ? err.message : String(err)}`)
-                  }
-                })
-              }
-            >
-              demo: generate {t.key} standup
+              <span className="identifier" style={{ width: 58, flexShrink: 0 }}>
+                {it.identifier}
+              </span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.title}</span>
             </Command.Item>
           ))}
         </Command.Group>
