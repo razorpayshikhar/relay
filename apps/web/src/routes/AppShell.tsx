@@ -24,6 +24,7 @@ import { ProjectDetail } from './ProjectDetail'
 import { Agents } from './Agents'
 import { AgentProfile } from './AgentProfile'
 import { Reports } from './Reports'
+import { SpecImport } from './SpecImport'
 import { Ask } from './Ask'
 import { DemoPanel } from './DemoPanel'
 
@@ -149,6 +150,7 @@ function Content({ path, query }: { path: string; query: URLSearchParams }) {
   if (path === '/projects') return <Projects />
   if (path === '/agents') return <Agents />
   if (path === '/reports') return <Reports />
+  if (path === '/spec') return <SpecImport />
   if (path === '/ask') return <Ask initialQuestion={query.get('q') ?? undefined} />
   if (path === '/demo') return <DemoPanel />
 

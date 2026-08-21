@@ -66,40 +66,72 @@ export async function rollUpFrom(ctx: PipelineCtx, changedItemId: string): Promi
       cursor = parent.id
       continue
     }
-
-    const children = await loadChildStates(ctx, parent.id)
-    if (children.length === 0) break
-    // Cancelled children don't hold a parent open — that is how Relay already
-    // computes project progress (`completed / (total - canceled)`).
-    const live = children.filter((c) => c.category !== 'canceled')
-    if (live.length === 0 || !live.every((c) => c.category === 'completed')) break
-
-    const done = await completedStateFor(ctx, parent.teamId)
-    if (!done) break
-
-    await appendEvent(ctx.db, {
-      source: 'system',
-      type: 'plan.item.rolled_up',
-      actorType: 'system',
-      actorId: 'relay',
-      // One roll-up per (item, target state): a replay or a second trigger for
-      // the same completion is a duplicate, not a second transition.
-      dedupeKey: `plan.rollup:${parent.id}:${done.id}`,
-      payload: {
-        workItemId: parent.id,
-        stateId: done.id,
-        category: 'completed',
-        reason:
-          parent.type === 'epic'
-            ? `every story under ${parent.identifier} is done`
-            : `every task under ${parent.identifier} is done`,
-        childCount: live.length,
-      },
-    })
-    transitioned.push(parent.id)
+    const moved = await completeIfChildrenDone(ctx, parent, transitioned, 0)
+    if (!moved) break
     cursor = parent.id
   }
   return transitioned
+}
+
+/**
+ * Completes `parent` if every live child is finished — giving each unfinished
+ * child a chance to complete first.
+ *
+ * That descent is the difference between "the ancestor chain of the task that
+ * just landed" and "everything that can now finish". Landing the final task of
+ * the last story leaves its sibling stories with all their own tasks done but no
+ * transition of their own, because nothing ever walked up from *their* tasks. An
+ * epic checked without descending sees those siblings as open and stops, so the
+ * epic never completes until something unrelated pokes each story.
+ */
+async function completeIfChildrenDone(
+  ctx: PipelineCtx,
+  parent: ParentRow,
+  transitioned: string[],
+  depth: number,
+): Promise<boolean> {
+  const children = await loadChildStates(ctx, parent.id)
+  if (children.length === 0) return false
+
+  if (depth < MAX_DEPTH) {
+    for (const child of children) {
+      if (child.category === 'completed' || child.category === 'canceled') continue
+      const row = await loadItem(ctx, child.id)
+      if (row) await completeIfChildrenDone(ctx, row, transitioned, depth + 1)
+    }
+  }
+
+  // Re-read: a descent above may have transitioned one of these.
+  const fresh = await loadChildStates(ctx, parent.id)
+  // Cancelled children don't hold a parent open — that is how Relay already
+  // computes project progress (`completed / (total - canceled)`).
+  const live = fresh.filter((c) => c.category !== 'canceled')
+  if (live.length === 0 || !live.every((c) => c.category === 'completed')) return false
+
+  const done = await completedStateFor(ctx, parent.teamId)
+  if (!done) return false
+
+  await appendEvent(ctx.db, {
+    source: 'system',
+    type: 'plan.item.rolled_up',
+    actorType: 'system',
+    actorId: 'relay',
+    // One roll-up per (item, target state): a replay or a second trigger for
+    // the same completion is a duplicate, not a second transition.
+    dedupeKey: `plan.rollup:${parent.id}:${done.id}`,
+    payload: {
+      workItemId: parent.id,
+      stateId: done.id,
+      category: 'completed',
+      reason:
+        parent.type === 'epic'
+          ? `every story under ${parent.identifier} is done`
+          : `every task under ${parent.identifier} is done`,
+      childCount: live.length,
+    },
+  })
+  transitioned.push(parent.id)
+  return true
 }
 
 interface ParentRow {
@@ -124,6 +156,16 @@ async function loadParent(ctx: PipelineCtx, childId: string): Promise<ParentRow 
   return row
     ? { id: row.id, identifier: row.identifier, type: row.type, teamId: row.team_id, category: row.category }
     : null
+}
+
+/** The same projection as `loadParent`, for an item we already have the id of. */
+async function loadItem(ctx: PipelineCtx, id: string): Promise<ParentRow | null> {
+  const rows = await ctx.db.execute(sql`
+    select w.id, w.identifier, w.type::text as type, w.team_id as "teamId", ws.category::text as category
+    from work_items w join workflow_states ws on ws.id = w.state_id
+    where w.id = ${id}
+  `)
+  return (rows.rows[0] as never as ParentRow | undefined) ?? null
 }
 
 async function loadChildStates(ctx: PipelineCtx, parentId: string): Promise<{ id: string; category: string }[]> {

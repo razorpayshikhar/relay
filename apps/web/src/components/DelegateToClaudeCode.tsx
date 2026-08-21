@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { apiGet, apiPost } from '../lib/api'
 import { useLiveRefresh } from '../lib/ws'
 import { Micro, Rule } from './primitives'

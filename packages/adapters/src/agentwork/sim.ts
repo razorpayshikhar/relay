@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import type { Db } from '@relay/db'
-import type { TaskPlanOutput } from '@relay/shared'
+import { newId, type TaskPlanOutput } from '@relay/shared'
 import type { LLMPort, PRFile } from '../types'
 import { seedSimPR } from '../github/sim'
 import { listRepoFiles } from './files'
@@ -272,12 +272,38 @@ export function createSimPullRequests(db: Db): PullRequestPort {
         return { number, url: simUrl(repo, number), headSha: input.headSha, reused: true }
       }
 
-      // Sim PR numbers start well above the fixtures' (#101…#210) so a simulated
-      // agent PR is never confused with a replayed one.
-      const highest = rows.reduce((max, r) => Math.max(max, Number(r.state?.number ?? 0)), 0)
-      const number = Math.max(highest + 1, 501)
-      await seedSimPR(db, prData(repo, number, input))
-      return { number, url: simUrl(repo, number), headSha: input.headSha, reused: false }
+      // Claiming the number has to be atomic. Reading the current maximum and
+      // then writing is a read-modify-write race, and a plan-run drives several
+      // tasks through here at once: every concurrent call read the same maximum
+      // and produced the *same* PR number, quietly collapsing three tasks onto
+      // two pull requests. One PR per task is the whole point of decomposing a
+      // spec into small tasks, so it is worth an insert-or-retry rather than a
+      // lock: `sim_state_kind_key_uq` decides the winner, the loser takes the
+      // next number.
+      let candidates = rows
+      for (let attempt = 0; attempt < 64; attempt++) {
+        // Sim PR numbers start well above the fixtures' (#101…#210) so a
+        // simulated agent PR is never confused with a replayed one.
+        const highest = candidates.reduce((max, r) => Math.max(max, Number(r.state?.number ?? 0)), 0)
+        const number = Math.max(highest + 1, 501)
+        const claim = await db.execute(sql`
+          insert into sim_state (id, kind, key, state)
+          values (${newId()}, 'github_pr', ${`${repo}#${number}`}, '{}'::jsonb)
+          on conflict (kind, key) do nothing
+        `)
+        if ((claim.rowCount ?? 0) === 0) {
+          // Someone else took it between the read and the insert — re-read and
+          // try the next number up.
+          const again = await db.execute(sql`
+            select state from sim_state where kind = 'github_pr' and key like ${`${repo}#%`}
+          `)
+          candidates = again.rows as typeof rows
+          continue
+        }
+        await seedSimPR(db, prData(repo, number, input))
+        return { number, url: simUrl(repo, number), headSha: input.headSha, reused: false }
+      }
+      throw new Error(`could not allocate a simulated PR number for ${repo} after 64 attempts`)
     },
   }
 }

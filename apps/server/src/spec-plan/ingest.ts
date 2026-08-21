@@ -104,7 +104,9 @@ export function htmlToText(html: string): string {
     .replace(/<\/(h[1-6])>/gi, '\n\n')
     .replace(/<(h[1-6])[^>]*>/gi, (_m, tag: string) => `\n\n${'#'.repeat(Number(tag[1]))} `)
     .replace(/<li[^>]*>/gi, '\n- ')
-    .replace(/<\/(p|div|tr|ul|ol|li|table|section|pre|blockquote)>/gi, '\n')
+    // `li` is deliberately absent: the opening tag already starts the line, so
+    // closing it too put a blank line between every bullet.
+    .replace(/<\/(p|div|tr|ul|ol|table|section|pre|blockquote)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')

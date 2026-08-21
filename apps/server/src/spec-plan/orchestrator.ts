@@ -235,11 +235,18 @@ async function drive(deps: PlanRunDeps, ctx: DriveCtx): Promise<void> {
       await Promise.race([...inflight.values()])
     }
 
-    if (ctx.entry.cancelled && inflight.size > 0) {
-      // Cancellation already aborted the children; wait for their events to land
-      // so the run's final summary is not written over live rows.
+    // Drain unconditionally before summarising. `states` is written
+    // synchronously at the top of each task's `.then`, while its
+    // `plan.run.task_settled` append is still awaiting — so the loop's
+    // `isSettled` check can see every task terminal with two appends still in
+    // flight, and `plan.run.finished` would be appended *before* them. Anything
+    // reacting to `finished` (the roll-up, for one) would then read a run that
+    // is missing its last task.
+    if (inflight.size > 0) {
       await Promise.allSettled([...inflight.values()])
-      for (const [id, state] of states) if (state === 'running') states.set(id, 'failed')
+      if (ctx.entry.cancelled) {
+        for (const [id, state] of states) if (state === 'running') states.set(id, 'failed')
+      }
     }
   } finally {
     const summary = summarise(ctx.dag, states)
@@ -458,7 +465,7 @@ export async function loadPlanGraph(
   }
 
   const taskRows = await db.execute(sql`
-    with descendants as (
+    with recursive descendants as (
       select w.id, 1 as depth from work_items w where w.parent_id = ${rootId}
       union all
       select w.id, d.depth + 1 from work_items w join descendants d on w.parent_id = d.id where d.depth < 3
